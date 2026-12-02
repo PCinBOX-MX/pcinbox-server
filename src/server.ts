@@ -68,7 +68,8 @@ const allowedOrigins = [
   "https://admin-qa.pcinbox.com.mx",
   "https://client-qa.pcinbox.com.mx",
   "https://admon.pcinbox.com.mx",
-  "http://2.25.81.247:3004"
+  "http://2.25.81.247:3004",
+  "http://localhost:57822",
 ];
 
 server.use(helmet());
@@ -90,9 +91,9 @@ server.use((req, res, next) => {
   res.setHeader(
     "Content-Security-Policy",
     "default-src 'self'; " +
-    "script-src 'self'; " +
-    "img-src 'self' https://ik.imagekit.io data:; " +
-    "style-src 'self' 'unsafe-inline';",
+      "script-src 'self'; " +
+      "img-src 'self' https://ik.imagekit.io data:; " +
+      "style-src 'self' 'unsafe-inline';",
   );
 
   next();

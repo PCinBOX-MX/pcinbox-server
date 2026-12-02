@@ -42,6 +42,7 @@ import {
   quotePublicShippingLabel,
   readStoredQuoteLinesPayload,
   QUOTE_NUMBER_PATTERN as POS_QUOTE_NUMBER_PATTERN,
+  type QuoteServiceDetail,
   type StoredQuoteDelivery,
   type StoredQuoteLine,
 } from "../../services/quoteLines.service";
@@ -870,16 +871,22 @@ export const getPosSaleByFolio = async (req: Request, res: Response) => {
 
 const POS_IMPORT_QTY_MAX = 1000;
 
+/** Producto o servicio sin catálogo de una cotización, listo para el carrito POS. */
+type PosQuoteManualItem = {
+  name: string;
+  upc: string | null;
+  quantity: number;
+  unitPrice: number;
+  /** "service" trae `service` (equipo, falla, garantía) para poder cobrarlo. */
+  manualKind: "product" | "service";
+  service: QuoteServiceDetail | null;
+};
+
 type PreparedPosQuote =
   | {
       ok: true;
       scaledByIndex: number[];
-      manualItems: Array<{
-        name: string;
-        upc: string | null;
-        quantity: number;
-        unitPrice: number;
-      }>;
+      manualItems: PosQuoteManualItem[];
       assembly: { unitPrice: number; quantity: number } | null;
       deliveries: StoredQuoteDelivery[];
     }
@@ -917,12 +924,7 @@ function preparePosQuoteImport(input: {
     hasShipping ||
     equipos > 1;
   const scaledByIndex: number[] = [];
-  const manualItems: Array<{
-    name: string;
-    upc: string | null;
-    quantity: number;
-    unitPrice: number;
-  }> = [];
+  const manualItems: PosQuoteManualItem[] = [];
   let onePcRaw = 0;
 
   const refuse = (message: string, status = 409): PreparedPosQuote => ({
@@ -1002,11 +1004,19 @@ function preparePosQuoteImport(input: {
         );
       }
       onePcRaw += pdf.unitPrice * line.quantity;
+      const isService = line.manualKind === "service";
+      if (isService && !line.service) {
+        return refuse(
+          `El servicio «${storedName}» no trae los datos del equipo. Genera la cotización de nuevo.`,
+        );
+      }
       manualItems.push({
         name: storedName,
-        upc: storedUpc,
+        upc: isService ? null : storedUpc,
         quantity: scaled,
         unitPrice: pdf.unitPrice,
+        manualKind: isService ? "service" : "product",
+        service: isService ? (line.service ?? null) : null,
       });
       continue;
     }
