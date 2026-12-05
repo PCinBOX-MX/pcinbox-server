@@ -781,6 +781,23 @@ export const getPosSaleByFolio = async (req: Request, res: Response) => {
       });
     }
 
+    if (sale.status === "pending_payment") {
+      return res.status(409).json({
+        ok: false,
+        code: "FOLIO_PENDING_PAYMENT",
+        message:
+          "Esta venta tiene un link de pago y todavia no esta pagada, por eso no se puede importar. Espera a que el cliente pague. Si el link vencio, regeneralo en Links de pago. Si la importas y la cobras aqui, el cliente podria pagar dos veces.",
+      });
+    }
+    if (sale.status === "cancelled") {
+      return res.status(409).json({
+        ok: false,
+        code: "FOLIO_CANCELLED",
+        message:
+          "Esta venta esta cancelada, por eso no se puede importar al cobro. Crea una venta nueva.",
+      });
+    }
+
     const serialized = serializeSale(sale);
     const catalogIds = (sale.items || [])
       .filter((item) => {

@@ -39,12 +39,14 @@ import {
   refreshPosPaymentLink,
   syncPosPaymentLinks,
 } from "../../controllers/pos/posPaymentLinks.controller";
+import { registerPosChargeback } from "../../controllers/pos/posChargeback.controller";
 import { getReservationForPos } from "../../controllers/reservas/reservas.controller";
 
 const router = Router();
 
 // Callback servidor-a-servidor (pasarela) — antes del middleware de sesión.
 router.post("/internal/completeByLink", completePosSaleByPaymentLink);
+router.post("/internal/chargeback", registerPosChargeback);
 
 router.use(MiddleAuthRoute, MiddlePosRoute);
 

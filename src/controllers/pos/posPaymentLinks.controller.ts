@@ -71,10 +71,12 @@ function serializeLinkRow(
     status: string | null;
     pay_method: string | null;
     payMethodDetail: string | null;
+    payment_plan?: number | null;
     failureReason: string | null;
     updatedAt: Date | null;
   } | null,
   now: Date,
+  chargeback: "chargeback" | "dispute" | null = null,
 ) {
   // Pago que llegó con la venta ya cancelada: reembolsado o pendiente de reembolso manual.
   const lateAlert =
@@ -110,6 +112,11 @@ function serializeLinkRow(
     paymentLinkUrl: sale.paymentLinkUrl,
     linkReferencia: sale.linkReferencia,
     paymentLinkCode: linkStatus === "pending" ? posLinkCode(sale.linkReferencia) : null,
+    /** Pagos (meses) del cobro con tarjeta: 1 = una sola exhibición; mayor a 1 = a meses. */
+    installments: link?.payment_plan != null ? Number(link.payment_plan) : null,
+    /** Contracargo confirmado o disputa abierta por el titular sobre el pago. */
+    chargeback:
+      link?.status === "charged_back" ? "chargeback" : chargeback,
     createdAt: sale.createdAt.toISOString(),
     expiresAt: sale.paymentLinkExpiresAt
       ? sale.paymentLinkExpiresAt.toISOString()
@@ -225,12 +232,29 @@ export const listPosPaymentLinks = async (req: Request, res: Response) => {
             status: true,
             pay_method: true,
             payMethodDetail: true,
+            payment_plan: true,
             failureReason: true,
             updatedAt: true,
           },
         })
       : [];
     const linkById = new Map(links.map((l) => [l.idLinkPago, l]));
+    const cbEvents = rows.length
+      ? await prisma.pos_sale_events.findMany({
+          where: {
+            posSaleId: { in: rows.map((r) => r.idPosSale) },
+            eventType: { in: ["chargeback", "chargeback_dispute"] },
+          },
+          select: { posSaleId: true, eventType: true },
+        })
+      : [];
+    const cbBySale = new Map<string, "chargeback" | "dispute">();
+    for (const e of cbEvents) {
+      const key = String(e.posSaleId);
+      if (e.eventType === "chargeback" || !cbBySale.has(key)) {
+        cbBySale.set(key, e.eventType === "chargeback" ? "chargeback" : "dispute");
+      }
+    }
 
     // Pagos recibidos de ventas canceladas que siguen sin reembolsarse (respeta los filtros comunes).
     const cancelledIds = (
@@ -253,6 +277,7 @@ export const listPosPaymentLinks = async (req: Request, res: Response) => {
           r,
           r.idLinkPago != null ? linkById.get(r.idLinkPago) || null : null,
           now,
+          cbBySale.get(String(r.idPosSale)) ?? null,
         ),
       ),
       summary: {
