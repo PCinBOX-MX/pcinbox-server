@@ -105,6 +105,7 @@ const METHOD_LABEL: Record<string, string> = {
   tarjeta_debito_sucursal: "Tarjeta de Débito",
   transferencia_bancaria: "Transferencia",
   openpay_link: "OpenPay",
+  mercadopago_link: "Mercado Pago",
   otro: "Otro",
 };
 
