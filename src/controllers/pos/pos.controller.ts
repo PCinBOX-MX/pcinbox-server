@@ -3744,6 +3744,16 @@ export const completePosSaleByPaymentLink = async (
         : { linkReferencia },
       select: { idPosSale: true, status: true, linkReferencia: true },
     });
+    // El id del link y la referencia deben ser del mismo link: un id coincidente de otro
+    // entorno o un aviso falso no puede completar una venta ajena.
+    if (
+      exists &&
+      linkReferencia &&
+      exists.linkReferencia &&
+      String(exists.linkReferencia) !== linkReferencia
+    ) {
+      exists = null;
+    }
     // Link que ya fue reemplazado por uno nuevo (cambio de proveedor / regeneración).
     let viaOldLink = false;
     if (!exists) {
@@ -3798,6 +3808,37 @@ export const completePosSaleByPaymentLink = async (
           },
         });
       }
+    }
+
+    // Defensa en profundidad: solo se confirma si el link realmente figura pagado en la pasarela.
+    const verifyRef = viaOldLink
+      ? linkReferencia
+      : linkReferencia || String(exists.linkReferencia || "");
+    // El proveedor del aviso debe ser el del link (MPL- = Mercado Pago; el resto, OpenPay).
+    const linkProvider: "mercadopago" | "openpay" = /^MPL-/.test(verifyRef)
+      ? "mercadopago"
+      : "openpay";
+    if (verifyRef && linkProvider !== payingProvider) {
+      console.warn("[pos] completeByLink rechazado: proveedor no coincide", verifyRef);
+      return res.status(409).json({
+        ok: false,
+        code: "PROVIDER_MISMATCH",
+        message: "El proveedor del pago no coincide con el del link",
+      });
+    }
+    const paidRow = verifyRef
+      ? await prisma.link_pagos.findFirst({
+          where: { referencia: verifyRef },
+          select: { status: true },
+        })
+      : null;
+    if (!paidRow || paidRow.status !== "paid") {
+      console.warn("[pos] completeByLink rechazado: el link no figura pagado", verifyRef);
+      return res.status(409).json({
+        ok: false,
+        code: "LINK_NOT_PAID",
+        message: "El link no figura como pagado en la pasarela",
+      });
     }
 
     const result = await completePendingPosSale({

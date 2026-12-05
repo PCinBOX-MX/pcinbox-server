@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../../db/prismaClient";
 import { syncPaymentLinkOnPasarela } from "../../services/pos/posPaymentLink.service";
 import { posLinkCode } from "../../services/pos/posLinkCode";
+import { runPosLinkConsistencyCheck } from "../../services/pos/posLinkConsistency.service";
 
 const LINK_METHODS = ["mercadopago_link", "openpay_link"] as const;
 const LINK_STATUSES = ["pending", "paid", "expired", "cancelled", "no_link"] as const;
@@ -139,6 +140,19 @@ function serializeLinkRow(
 }
 
 /** Historial de links de pago generados desde el POS (paginado en servidor). */
+/** Revisión de consistencia ventas POS ↔ links de la pasarela (solo lectura). */
+export const checkPosLinkConsistency = async (req: Request, res: Response) => {
+  try {
+    const report = await runPosLinkConsistencyCheck(Number(req.query.days) || 30);
+    return res.status(200).json({ ok: true, data: report });
+  } catch (error: any) {
+    return res.status(500).json({
+      ok: false,
+      message: error?.message || "No se pudo revisar la consistencia",
+    });
+  }
+};
+
 export const listPosPaymentLinks = async (req: Request, res: Response) => {
   try {
     const now = new Date();

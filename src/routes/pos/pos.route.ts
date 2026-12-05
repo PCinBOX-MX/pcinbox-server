@@ -36,6 +36,7 @@ import {
 } from "../../controllers/pos/pos.controller";
 import {
   listPosPaymentLinks,
+  checkPosLinkConsistency,
   refreshPosPaymentLink,
   syncPosPaymentLinks,
 } from "../../controllers/pos/posPaymentLinks.controller";
@@ -69,6 +70,7 @@ router.post("/sales/:id/payment-link", regeneratePosPaymentLink);
 router.get("/sales/:id/payment-link/check", checkPosPaymentLinkRegeneration);
 router.post("/sales/:id/payment-link/refresh", refreshPosPaymentLink);
 router.get("/payment-links", listPosPaymentLinks);
+router.get("/payment-links/consistency", checkPosLinkConsistency);
 router.post("/payment-links/sync", syncPosPaymentLinks);
 
 router.get("/cash/status", getPosCashStatus);
