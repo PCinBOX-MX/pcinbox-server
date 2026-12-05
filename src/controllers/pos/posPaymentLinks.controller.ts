@@ -112,7 +112,7 @@ function serializeLinkRow(
     saleStatus: sale.status,
     paymentLinkUrl: sale.paymentLinkUrl,
     linkReferencia: sale.linkReferencia,
-    paymentLinkCode: linkStatus === "pending" ? posLinkCode(sale.linkReferencia) : null,
+    paymentLinkCode: linkStatus === "pending" ? posLinkCode(sale.idLinkPago) : null,
     /** Pagos (meses) del cobro con tarjeta: 1 = una sola exhibición; mayor a 1 = a meses. */
     installments: link?.payment_plan != null ? Number(link.payment_plan) : null,
     /** Contracargo confirmado o disputa abierta por el titular sobre el pago. */

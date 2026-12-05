@@ -250,7 +250,7 @@ export async function ensureMercadoPagoLinkForSale(
   return {
     paymentLinkUrl: String(data.link),
     linkReferencia: data.referencia ? String(data.referencia) : null,
-    paymentLinkCode: posLinkCode(data.referencia),
+    paymentLinkCode: posLinkCode(data.idLinkPago),
     idLinkPago: data.idLinkPago != null ? Number(data.idLinkPago) : null,
   };
 }

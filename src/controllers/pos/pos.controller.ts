@@ -534,7 +534,7 @@ function serializeSale(sale: any) {
     checkoutLinkUrl: sale.checkoutLinkUrl || null,
     linkReferencia: sale.linkReferencia || null,
     paymentLinkCode:
-      sale.status === "pending_payment" ? posLinkCode(sale.linkReferencia) : null,
+      sale.status === "pending_payment" ? posLinkCode(sale.idLinkPago) : null,
     idLinkPago: sale.idLinkPago != null ? Number(sale.idLinkPago) : null,
     cashSessionId:
       sale.cashSessionId != null ? Number(sale.cashSessionId) : null,
