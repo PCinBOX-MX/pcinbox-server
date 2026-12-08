@@ -483,6 +483,8 @@ model pos_sales {
   customerEmail    String?             @db.VarChar(255)
   customerPhone    String?             @db.VarChar(45)
   paymentLinkUrl   String?             @db.Text
+  /// Vencimiento del link de pago (15 min desde su creación).
+  paymentLinkExpiresAt DateTime?       @db.DateTime(0)
   checkoutLinkUrl  String?             @db.Text
   linkReferencia   String?             @db.VarChar(64)
   idLinkPago       Int?
@@ -654,6 +656,7 @@ enum pos_payment_method {
   tarjeta_debito_sucursal
   transferencia_bancaria
   openpay_link
+  mercadopago_link
   otro
 }
 
@@ -795,8 +798,14 @@ model link_pagos {
   payment_plan    Int?
   deliveryService link_pagos_deliveryService?
   purchaseId      String?                     @db.Text
+  /// Motivo legible del último rechazo del pago (links de pago POS).
+  failureReason   String?                     @db.VarChar(500)
+  /// Cómo pagó el cliente, en detalle (tarjeta/marca/últimos 4, saldo, transferencia, efectivo).
+  payMethodDetail String?                     @db.VarChar(255)
   invoiceNumber   String?                     @db.Text
   guia            String?                     @db.Text
+
+  @@index([referencia], map: "idx_link_pagos_referencia")
 }
 
 model purchases {

@@ -7,6 +7,8 @@ import {
   addPosCashMovement,
   cancelPosSale,
   closePosCash,
+  completePosSaleByPaymentLink,
+  checkPosPaymentLinkRegeneration,
   createPosSale,
   getPosCashSessionById,
   getPosCashStatus,
@@ -26,14 +28,26 @@ import {
   markPosSerialRma,
   openPosCash,
   registerPosSerial,
+  regeneratePosPaymentLink,
   searchPosCustomers,
   searchPosProductsHandler,
   searchPosSerials,
   updatePosProductSerialConfig,
 } from "../../controllers/pos/pos.controller";
+import {
+  listPosPaymentLinks,
+  checkPosLinkConsistency,
+  refreshPosPaymentLink,
+  syncPosPaymentLinks,
+} from "../../controllers/pos/posPaymentLinks.controller";
+import { registerPosChargeback } from "../../controllers/pos/posChargeback.controller";
 import { getReservationForPos } from "../../controllers/reservas/reservas.controller";
 
 const router = Router();
+
+// Callback servidor-a-servidor (pasarela) — antes del middleware de sesión.
+router.post("/internal/completeByLink", completePosSaleByPaymentLink);
+router.post("/internal/chargeback", registerPosChargeback);
 
 router.use(MiddleAuthRoute, MiddlePosRoute);
 
@@ -52,6 +66,12 @@ router.get("/sales/:id", getPosSaleById);
 router.get("/sales/:id/ticket", getPosSaleTicket);
 router.get("/sales/:id/warranty", getPosSaleWarrantySheet);
 router.post("/sales/:id/cancel", cancelPosSale);
+router.post("/sales/:id/payment-link", regeneratePosPaymentLink);
+router.get("/sales/:id/payment-link/check", checkPosPaymentLinkRegeneration);
+router.post("/sales/:id/payment-link/refresh", refreshPosPaymentLink);
+router.get("/payment-links", listPosPaymentLinks);
+router.get("/payment-links/consistency", checkPosLinkConsistency);
+router.post("/payment-links/sync", syncPosPaymentLinks);
 
 router.get("/cash/status", getPosCashStatus);
 router.post("/cash/open", openPosCash);

@@ -34,6 +34,8 @@ import {
 import { closeRedisClient, redisPing } from "./infra/redis/redis.client";
 import { closeMailQueue } from "./queues/mail.queue";
 import { startMailWorker, stopMailWorker } from "./workers/mail.worker";
+import { startStalePendingJob, stopStalePendingJob } from "./services/pos/posStalePending.service";
+import { startLinkConsistencyJob, stopLinkConsistencyJob } from "./services/pos/posLinkConsistency.service";
 import { isQueueEnabled } from "./config/queue-redis";
 
 const server = express();
@@ -141,6 +143,8 @@ const startServer = async () => {
     invalidatePosCatalogIndex();
   });
   await startMailWorker();
+  startStalePendingJob();
+  startLinkConsistencyJob();
   server.listen(Number(process.env.PORT) || 8000, () => {
     console.log(`Server running in the por ${process.env.SERVER_PORT || 8000}`);
     console.log(`Access front end ${allowedOrigins}`);
@@ -149,6 +153,8 @@ const startServer = async () => {
 };
 
 const shutdownQueues = async () => {
+  stopStalePendingJob();
+  stopLinkConsistencyJob();
   await stopMailWorker();
   await closeMailQueue();
   await closeRedisClient();
