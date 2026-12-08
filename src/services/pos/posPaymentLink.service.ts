@@ -175,6 +175,8 @@ export async function ensureMercadoPagoLinkForSale(
         phone: sale.customerPhone || null,
         monto: Number(sale.total),
         referenciaPos: sale.folio,
+        // Concepto del cobro en OpenPay: el mismo texto de "Notas de la venta" del POS.
+        notes: sale.notes || null,
         products: sale.items.map((it) => ({
           idProduct: Number(it.productId),
           name: it.productName,
