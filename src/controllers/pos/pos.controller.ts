@@ -90,6 +90,7 @@ import {
 } from "../../services/pos/posLinkRevalidate.service";
 import { completePendingPosSale } from "../../services/pos/posComplete.service";
 import crypto from "crypto";
+import { posOwnScopeUserId } from "../../utils/posScope.util";
 import { posLinkCode } from "../../services/pos/posLinkCode";
 import {
   isPosCostProvider,
@@ -234,6 +235,8 @@ function settlePosPayments(
 async function resolvePosRole(
   req: CustomRequestI,
 ): Promise<"admin" | "support"> {
+  // cashier opera con las mismas reglas que support (solo cambia su alcance de datos).
+  if (req.posRole === "cashier") return "support";
   if (req.posRole === "admin" || req.posRole === "support") {
     return req.posRole;
   }
@@ -242,7 +245,7 @@ async function resolvePosRole(
     where: { idUser: userId, active: 1 },
     select: { role: true },
   });
-  if (user?.role === "support") return "support";
+  if (user?.role === "support" || user?.role === "cashier") return "support";
   return "admin";
 }
 
@@ -756,7 +759,7 @@ function normalizePosFolioQuery(raw: string): string[] {
 }
 
 /** Venta de este POS, por folio, para rellenar Cobrar (series vacías). */
-export const getPosSaleByFolio = async (req: Request, res: Response) => {
+export const getPosSaleByFolio = async (req: CustomRequestI, res: Response) => {
   try {
     const candidates = normalizePosFolioQuery(String(req.params.folio || ""));
     if (!candidates.length) {
@@ -768,8 +771,12 @@ export const getPosSaleByFolio = async (req: Request, res: Response) => {
       });
     }
 
+    const scope = posOwnScopeUserId(req);
     const sale = await prisma.pos_sales.findFirst({
-      where: { folio: { in: candidates } },
+      where: {
+        folio: { in: candidates },
+        ...(scope != null ? { cashierUserId: scope } : {}),
+      },
       include: saleInclude,
     });
     if (!sale) {
@@ -2679,7 +2686,7 @@ export const createPosSale = async (req: CustomRequestI, res: Response) => {
   }
 };
 
-export const listPosSales = async (req: Request, res: Response) => {
+export const listPosSales = async (req: CustomRequestI, res: Response) => {
   try {
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
@@ -2702,6 +2709,13 @@ export const listPosSales = async (req: Request, res: Response) => {
     ).trim();
 
     const where: Prisma.pos_salesWhereInput = {};
+    // cashier: solo sus cobros. admin/support: pueden filtrar por cajero.
+    const scope = posOwnScopeUserId(req);
+    const cashierFilter = Number(req.query.cashierUserId);
+    if (scope != null) where.cashierUserId = scope;
+    else if (Number.isSafeInteger(cashierFilter) && cashierFilter > 0) {
+      where.cashierUserId = cashierFilter;
+    }
     if (branchId && Number.isSafeInteger(branchId)) where.branchId = branchId;
     if (status && ["completed", "cancelled", "pending_payment"].includes(status)) {
       where.status = status as any;
@@ -2783,14 +2797,15 @@ export const listPosSales = async (req: Request, res: Response) => {
   }
 };
 
-export const getPosSaleById = async (req: Request, res: Response) => {
+export const getPosSaleById = async (req: CustomRequestI, res: Response) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id <= 0) {
       return res.status(400).json({ ok: false, message: "ID inválido" });
     }
+    const scope = posOwnScopeUserId(req);
     const sale = await prisma.pos_sales.findFirst({
-      where: { idPosSale: id },
+      where: { idPosSale: id, ...(scope != null ? { cashierUserId: scope } : {}) },
       include: saleInclude,
     });
     if (!sale) {
@@ -2969,14 +2984,15 @@ export const cancelPosSale = async (req: CustomRequestI, res: Response) => {
   }
 };
 
-export const getPosSaleTicket = async (req: Request, res: Response) => {
+export const getPosSaleTicket = async (req: CustomRequestI, res: Response) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id <= 0) {
       return res.status(400).json({ ok: false, message: "ID inválido" });
     }
+    const scope = posOwnScopeUserId(req);
     const sale = await prisma.pos_sales.findFirst({
-      where: { idPosSale: id },
+      where: { idPosSale: id, ...(scope != null ? { cashierUserId: scope } : {}) },
       include: saleInclude,
     });
     if (!sale) {
@@ -2998,14 +3014,15 @@ export const getPosSaleTicket = async (req: Request, res: Response) => {
 };
 
 /** Hoja de garantía printable (estilo Dicotech). */
-export const getPosSaleWarrantySheet = async (req: Request, res: Response) => {
+export const getPosSaleWarrantySheet = async (req: CustomRequestI, res: Response) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id <= 0) {
       return res.status(400).json({ ok: false, message: "ID inválido" });
     }
+    const scope = posOwnScopeUserId(req);
     const sale = await prisma.pos_sales.findFirst({
-      where: { idPosSale: id },
+      where: { idPosSale: id, ...(scope != null ? { cashierUserId: scope } : {}) },
       include: saleInclude,
     });
     if (!sale) {
@@ -3321,12 +3338,17 @@ export const closePosCash = async (req: CustomRequestI, res: Response) => {
   }
 };
 
-export const listPosCashSessions = async (req: Request, res: Response) => {
+export const listPosCashSessions = async (req: CustomRequestI, res: Response) => {
   try {
     const branchId = req.query.branchId ? Number(req.query.branchId) : null;
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 15));
-    const result = await listCashSessions({ branchId, page, limit });
+    const result = await listCashSessions({
+      branchId,
+      page,
+      limit,
+      onlyUserId: posOwnScopeUserId(req),
+    });
     return res.json({ ok: true, ...result });
   } catch (error: any) {
     return res.status(500).json({
@@ -3336,13 +3358,13 @@ export const listPosCashSessions = async (req: Request, res: Response) => {
   }
 };
 
-export const getPosCashSessionById = async (req: Request, res: Response) => {
+export const getPosCashSessionById = async (req: CustomRequestI, res: Response) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id <= 0) {
       return res.status(400).json({ ok: false, message: "ID inválido" });
     }
-    const data = await getCashSessionById(id);
+    const data = await getCashSessionById(id, posOwnScopeUserId(req));
     if (!data) {
       return res.status(404).json({ ok: false, message: "Sesión no encontrada" });
     }
@@ -3356,7 +3378,7 @@ export const getPosCashSessionById = async (req: Request, res: Response) => {
 };
 
 export const listPosCashSessionMovements = async (
-  req: Request,
+  req: CustomRequestI,
   res: Response,
 ) => {
   try {
@@ -3370,6 +3392,7 @@ export const listPosCashSessionMovements = async (
       sessionId: id,
       page,
       limit,
+      onlyUserId: posOwnScopeUserId(req),
     });
     if (!result) {
       return res.status(404).json({ ok: false, message: "Sesión no encontrada" });
@@ -3629,8 +3652,9 @@ export const checkPosPaymentLinkRegeneration = async (
     if (!Number.isSafeInteger(id) || id <= 0) {
       return res.status(400).json({ ok: false, message: "ID inválido" });
     }
+    const scope = posOwnScopeUserId(req);
     const sale = await prisma.pos_sales.findFirst({
-      where: { idPosSale: id },
+      where: { idPosSale: id, ...(scope != null ? { cashierUserId: scope } : {}) },
       select: { status: true },
     });
     if (!sale) {
@@ -3661,6 +3685,16 @@ export const regeneratePosPaymentLink = async (
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id <= 0) {
       return res.status(400).json({ ok: false, message: "ID inválido" });
+    }
+    const scope = posOwnScopeUserId(req);
+    if (scope != null) {
+      const own = await prisma.pos_sales.findFirst({
+        where: { idPosSale: id, cashierUserId: scope },
+        select: { idPosSale: true },
+      });
+      if (!own) {
+        return res.status(404).json({ ok: false, message: "Venta no encontrada" });
+      }
     }
     await ensureMercadoPagoLinkForSale(id, {
       force: req.body?.force === true,

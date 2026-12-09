@@ -88,7 +88,7 @@ export const MiddleAdminRoute = async (
   }
 };
 
-/** Panel POS: admin (override) o support (vendedor/caja). */
+/** Panel POS: admin (override), support (vendedor/caja) o cashier (cajero, solo ve su historial). */
 export const MiddlePosRoute = async (
   req: CustomRequestI,
   res: Response,
@@ -104,7 +104,11 @@ export const MiddlePosRoute = async (
       where: { idUser: userId, active: 1 },
       select: { role: true },
     });
-    if (user?.role !== "admin" && user?.role !== "support") {
+    if (
+      user?.role !== "admin" &&
+      user?.role !== "support" &&
+      user?.role !== "cashier"
+    ) {
       return res.status(403).json({
         ok: false,
         message: "No tienes permisos para operar el Punto de Venta",
