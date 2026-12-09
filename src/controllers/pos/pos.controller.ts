@@ -730,6 +730,39 @@ export const listPosBranches = async (_req: Request, res: Response) => {
   }
 };
 
+/** Cajeros (usuarios con cobros) para filtrar el historial. Solo admin/support. */
+export const listPosCashiers = async (req: CustomRequestI, res: Response) => {
+  try {
+    if (posOwnScopeUserId(req) != null) {
+      return res.status(403).json({
+        ok: false,
+        message: "No tienes permisos para ver otros cajeros",
+      });
+    }
+    const grouped = await prisma.pos_sales.groupBy({ by: ["cashierUserId"] });
+    const ids = grouped.map((g) => g.cashierUserId);
+    const users = ids.length
+      ? await prisma.users.findMany({
+          where: { idUser: { in: ids } },
+          select: { idUser: true, name: true, lastname: true, role: true },
+        })
+      : [];
+    const data = users
+      .map((u) => ({
+        idUser: Number(u.idUser),
+        name: `${u.name || ""} ${u.lastname || ""}`.trim() || `Usuario ${u.idUser}`,
+        role: u.role,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name, "es"));
+    return res.json({ ok: true, data });
+  } catch (error: any) {
+    return res.status(500).json({
+      ok: false,
+      message: error?.message || "Error al listar cajeros",
+    });
+  }
+};
+
 export const searchPosProductsHandler = async (req: Request, res: Response) => {
   try {
     const q = String(req.query.q || "");
@@ -2614,6 +2647,11 @@ export const createPosSale = async (req: CustomRequestI, res: Response) => {
         where: { idPosSale: created.idPosSale },
         include: saleInclude,
       });
+    }, {
+      // Los cobros simultáneos se encolan en el folio (FOR UPDATE): damos margen
+      // para que el último de la fila no expire (default Prisma: 2s/5s).
+      maxWait: 10_000,
+      timeout: 30_000,
     });
 
     if (!sale) {
@@ -2678,6 +2716,21 @@ export const createPosSale = async (req: CustomRequestI, res: Response) => {
       } catch {
         // caer al error genérico
       }
+    }
+    if (error?.code === "P2002") {
+      const target = JSON.stringify(error?.meta?.target ?? "");
+      return res.status(409).json({
+        ok: false,
+        message: /serial/i.test(target)
+          ? "Uno de los números de serie acaba de ser vendido en otro cobro. Revisa las series y vuelve a intentar."
+          : "Otro cobro se registró al mismo tiempo. Vuelve a intentar; no se duplicó ninguna venta.",
+      });
+    }
+    if (error?.code === "P2028" || error?.code === "P2034") {
+      return res.status(503).json({
+        ok: false,
+        message: "Hay varios cobros en proceso. Espera unos segundos y vuelve a intentar; tu venta no se duplicará.",
+      });
     }
     return res.status(400).json({
       ok: false,

@@ -21,6 +21,7 @@ import {
   getPosSaleWarrantySheet,
   getPosSerial,
   listInventoryMovements,
+  listPosCashiers,
   listPosBranches,
   listPosCashSessionMovements,
   listPosCashSessions,
@@ -52,6 +53,7 @@ router.post("/internal/chargeback", registerPosChargeback);
 router.use(MiddleAuthRoute, MiddlePosRoute);
 
 router.get("/branches", listPosBranches);
+router.get("/cashiers", listPosCashiers);
 router.get("/products/search", searchPosProductsHandler);
 router.get("/products/costs", getPosProductCosts);
 router.get("/products/state", getPosProductsState);

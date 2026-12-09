@@ -157,6 +157,27 @@ export async function requireOpenCashSession(
   branchId: number,
   tx: Prisma.TransactionClient | typeof prisma = prisma,
 ) {
+  // Dentro de una transacción: bloquea la fila de la sesión (FOR UPDATE) para que un
+  // cobro en efectivo y el cierre de caja no se crucen (movimiento en caja ya cerrada
+  // o corte calculado sin ese cobro). Se hace como PRIMERA lectura para no escalar locks.
+  if (tx !== prisma) {
+    const locked = await (tx as Prisma.TransactionClient).$queryRaw<
+      Array<{ idCashSession: bigint | number }>
+    >`
+      SELECT idCashSession FROM pos_cash_sessions
+      WHERE branchId = ${branchId} AND status = 'open'
+      ORDER BY openedAt DESC LIMIT 1 FOR UPDATE
+    `;
+    if (locked[0]) {
+      const row = await tx.pos_cash_sessions.findFirst({
+        where: { idCashSession: locked[0].idCashSession },
+      });
+      if (row) return row;
+    }
+    throw new Error(
+      "No hay caja abierta en esta bodega. Abre caja antes de cobrar en efectivo.",
+    );
+  }
   const open = await getOpenCashSession(branchId, tx);
   if (!open) {
     throw new Error(
