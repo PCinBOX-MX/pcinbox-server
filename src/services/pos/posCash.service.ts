@@ -352,6 +352,8 @@ export async function closeCashSession(params: {
   closingCounted: number;
   notes?: string | null;
   differenceReason?: string | null;
+  /** Cierre a ciegas (cajero): los errores no revelan montos esperados. */
+  hideAmounts?: boolean;
 }) {
   const { branchId, userId, notes } = params;
   const closingCounted = money(params.closingCounted);
@@ -374,7 +376,9 @@ export async function closeCashSession(params: {
 
       if (hasDiff && differenceReason.length < 5) {
         throw new Error(
-          `Hay descuadre de ${difference.toFixed(2)}. Debes indicar el motivo del descuadre (mín. 5 caracteres) antes de cerrar.`,
+          params.hideAmounts
+            ? "El conteo no coincide con lo registrado. Indica el motivo del descuadre (mín. 5 caracteres) para cerrar."
+            : `Hay descuadre de ${difference.toFixed(2)}. Debes indicar el motivo del descuadre (mín. 5 caracteres) antes de cerrar.`,
         );
       }
 

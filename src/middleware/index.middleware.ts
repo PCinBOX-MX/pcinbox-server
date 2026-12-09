@@ -153,3 +153,48 @@ export const MiddlePosRoute = async (
     });
   }
 };
+
+/** Operaciones de caja (abrir/cerrar/movimientos): solo admin o support, nunca cajero. */
+export const MiddlePosCashierBlockedRoute = (
+  req: CustomRequestI,
+  res: Response,
+  next: NextFunction,
+) => {
+  if (req.posRole === "cashier") {
+    return res.status(403).json({
+      ok: false,
+      message: "Solo un administrador puede operar la caja",
+    });
+  }
+  next();
+};
+
+/** Solo admin (sin soporte ni cajero). */
+export const MiddleAdminOnlyRoute = async (
+  req: CustomRequestI,
+  res: Response,
+  next: NextFunction,
+) => {
+  const userId = Number(req.idUser);
+  if (!Number.isSafeInteger(userId) || userId <= 0) {
+    return res.status(401).json({ message: "Sesión inválida" });
+  }
+  try {
+    const user = await prisma.users.findUnique({
+      where: { idUser: userId },
+      select: { role: true, active: true },
+    });
+    if (!user || user.active !== 1 || user.role !== "admin") {
+      return res.status(403).json({
+        ok: false,
+        message: "Solo un administrador puede realizar esta acción",
+      });
+    }
+    next();
+  } catch {
+    return res.status(500).json({
+      ok: false,
+      message: "No fue posible validar los permisos administrativos",
+    });
+  }
+};

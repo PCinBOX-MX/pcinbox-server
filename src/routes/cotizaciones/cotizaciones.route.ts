@@ -26,6 +26,7 @@ import {
 import {
   MiddleAuthRoute,
   MiddleQuotesRoute,
+  MiddleAdminOnlyRoute,
 } from "../../middleware/index.middleware";
 import {
   createTemporaryQuoteName,
@@ -172,7 +173,7 @@ router.get(
 router.delete(
   "/admin/:id",
   MiddleAuthRoute,
-  MiddleQuotesRoute,
+  MiddleAdminOnlyRoute,
   archiveAdminQuote,
 );
 

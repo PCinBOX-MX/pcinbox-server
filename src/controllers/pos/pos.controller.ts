@@ -3386,7 +3386,16 @@ export const closePosCash = async (req: CustomRequestI, res: Response) => {
       closingCounted,
       notes,
       differenceReason,
+      hideAmounts: req.posRole === "cashier",
     });
+    if (req.posRole === "cashier") {
+      // El cajero cierra a ciegas: no se le devuelven montos esperados ni diferencia.
+      return res.json({
+        ok: true,
+        message: "Caja cerrada",
+        data: { idCashSession: (data as any).idCashSession, status: (data as any).status },
+      });
+    }
     const diff = Number(data.difference || 0);
     const hasDiff = Math.abs(diff) > 0.009;
     return res.json({
