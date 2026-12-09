@@ -512,6 +512,10 @@ function serializeSale(sale: any) {
     cashierUserId: Number(sale.cashierUserId),
     // Marca comercial fija en UI/tickets; el id real queda en cashierUserId.
     cashierName: "PCinBOX",
+    // Quién cobró realmente (para el historial del panel); cashierName queda como marca.
+    cashierRole: sale.cashier?.role ?? null,
+    cashierRealName:
+      `${sale.cashier?.name || ""} ${sale.cashier?.lastname || ""}`.trim() || null,
     customerUserId: sale.customerUserId ? Number(sale.customerUserId) : null,
     customerName: sale.customerName ||
       (sale.customer
@@ -609,7 +613,7 @@ function serializeSale(sale: any) {
 
 const saleInclude = {
   branches: { select: { name: true, city: true } },
-  cashier: { select: { name: true, lastname: true } },
+  cashier: { select: { name: true, lastname: true, role: true } },
   customer: { select: { name: true, lastname: true, email: true } },
   items: {
     include: {
@@ -634,7 +638,7 @@ const saleInclude = {
 /** Listado historial: sin imágenes, seriales ni eventos (evita saturar con volumen). */
 const saleListInclude = {
   branches: { select: { name: true, city: true } },
-  cashier: { select: { name: true, lastname: true } },
+  cashier: { select: { name: true, lastname: true, role: true } },
   items: {
     select: {
       idPosSaleItem: true,
@@ -730,7 +734,7 @@ export const listPosBranches = async (_req: Request, res: Response) => {
   }
 };
 
-/** Cajeros (usuarios con cobros) para filtrar el historial. Solo admin/support. */
+/** Cajeros (rol cashier) para filtrar el historial. Solo admin/support. */
 export const listPosCashiers = async (req: CustomRequestI, res: Response) => {
   try {
     if (posOwnScopeUserId(req) != null) {
@@ -741,16 +745,25 @@ export const listPosCashiers = async (req: CustomRequestI, res: Response) => {
     }
     const grouped = await prisma.pos_sales.groupBy({ by: ["cashierUserId"] });
     const ids = grouped.map((g) => g.cashierUserId);
-    const users = ids.length
-      ? await prisma.users.findMany({
-          where: { idUser: { in: ids } },
-          select: { idUser: true, name: true, lastname: true, role: true },
-        })
-      : [];
+    // Solo cajeros: activos (aunque aún no hayan cobrado) o inactivos con cobros previos.
+    const users = await prisma.users.findMany({
+          where: {
+            role: "cashier",
+            OR: [{ active: 1 }, ...(ids.length ? [{ idUser: { in: ids } }] : [])],
+          },
+          select: {
+            idUser: true,
+            name: true,
+            lastname: true,
+            email: true,
+            role: true,
+          },
+        });
     const data = users
       .map((u) => ({
         idUser: Number(u.idUser),
         name: `${u.name || ""} ${u.lastname || ""}`.trim() || `Usuario ${u.idUser}`,
+        email: u.email,
         role: u.role,
       }))
       .sort((a, b) => a.name.localeCompare(b.name, "es"));
