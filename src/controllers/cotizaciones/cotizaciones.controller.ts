@@ -392,10 +392,10 @@ const parsePositiveId = (raw: string | undefined) => {
 };
 
 const retentionDays = () => {
-  const configured = Number(process.env.COTIZACIONES_RETENTION_DAYS || 5);
+  const configured = Number(process.env.COTIZACIONES_RETENTION_DAYS || 10);
   return Number.isInteger(configured) && configured >= 1 && configured <= 365
     ? configured
-    : 5;
+    : 10;
 };
 
 const quotaWhere = (

@@ -1122,7 +1122,7 @@ export const importFromQuote = async (
         ok: false,
         code: "QUOTE_NOT_FOUND",
         message:
-          "No se encontró esa cotización. Verifica el número o genera una nueva (vigencia 5 días).",
+          "No se encontró esa cotización. Verifica el número o genera una nueva (vigencia 10 días).",
       });
     }
 

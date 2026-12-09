@@ -1128,7 +1128,7 @@ export const getPosQuoteByNumber = async (req: Request, res: Response) => {
         ok: false,
         code: "QUOTE_NOT_FOUND",
         message:
-          "No se encontró esa cotización. Puede que el número sea incorrecto, o que el PDF y sus productos ya se eliminaran automáticamente (se borran a los 5 días desde su creación). Pide al cliente una cotización nueva desde la tienda.",
+          "No se encontró esa cotización. Puede que el número sea incorrecto, o que el PDF y sus productos ya se eliminaran automáticamente (se borran a los 10 días desde su creación). Pide al cliente una cotización nueva desde la tienda.",
       });
     }
 
@@ -1139,7 +1139,7 @@ export const getPosQuoteByNumber = async (req: Request, res: Response) => {
         ok: false,
         code: "QUOTE_EXPIRED",
         message:
-          "Esta cotización ya venció o fue archivada. Los PDF se eliminan automáticamente a los 5 días desde su creación, por lo que no se pueden cargar sus productos al POS. Solicita al cliente que genere una cotización nueva en la tienda.",
+          "Esta cotización ya venció o fue archivada. Los PDF se eliminan automáticamente a los 10 días desde su creación, por lo que no se pueden cargar sus productos al POS. Solicita al cliente que genere una cotización nueva en la tienda.",
         data: {
           quoteNumber: quote.quoteNumber,
           createdAt: quote.createdAt,
@@ -1626,7 +1626,7 @@ export const createPosSale = async (req: CustomRequestI, res: Response) => {
           ok: false,
           code: "QUOTE_EXPIRED",
           message:
-            "La cotización vinculada ya venció (retención 5 días). Quita el vínculo o pide una cotización nueva.",
+            "La cotización vinculada ya venció (retención 10 días). Quita el vínculo o pide una cotización nueva.",
         });
       }
       linkedQuoteLines = parseStoredQuoteLines(linkedQuote.linesJson);
