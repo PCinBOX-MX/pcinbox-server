@@ -16,6 +16,10 @@ import {
   getPhone,
   updatePhone,
   dismissPhonePrompt,
+  getSession,
+  Logout,
+  establishAuthCookie,
+  mintAccessToken,
 } from "../../controllers/users/user.controller";
 
 import { MiddleAuthRoute } from "../../middleware/index.middleware";
@@ -29,6 +33,8 @@ router.post("/login/verify", LoginVerifyCode);
 router.get("/session", MiddleAuthRoute, SessionInfo);
 router.post("/login/resend-code", LoginResendCode);
 router.post("/loginGoogle", LoginGoogle);
+router.post("/establishAuthCookie", establishAuthCookie);
+router.post("/logout", Logout);
 router.post("/register", Register);
 router.post("/register/resend-code", ResendRegisterCode);
 router.post("/register/confirm", ConfirmRegister);
@@ -39,6 +45,8 @@ router.post(
   uploadPhoto
 );
 router.post("/changePassword", MiddleAuthRoute, ChangePassword);
+router.get("/session", MiddleAuthRoute, getSession);
+router.get("/accessToken", MiddleAuthRoute, mintAccessToken);
 router.get("/getPhone", MiddleAuthRoute, getPhone);
 router.post("/updatePhone", MiddleAuthRoute, updatePhone);
 router.post("/dismissPhonePrompt", MiddleAuthRoute, dismissPhonePrompt);
