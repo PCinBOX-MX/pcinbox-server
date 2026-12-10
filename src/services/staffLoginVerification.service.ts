@@ -144,6 +144,13 @@ async function sendCodeEmail(user: {
   name: string;
   lastname: string | null;
 }, code: string) {
+  // Solo para pruebas locales: no envía el correo (jamás aplica en producción).
+  if (
+    process.env.STAFF_LOGIN_EMAIL_DRY_RUN === "true" &&
+    process.env.NODE_ENV !== "production"
+  ) {
+    return;
+  }
   const result = await dispatchTemplateEmail(
     user.email,
     "Código de inicio de sesión — PCinBOX",

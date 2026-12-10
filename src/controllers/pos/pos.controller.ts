@@ -3303,10 +3303,38 @@ function escapeHtml(value: unknown): string {
 
 // --- Caja (Fase 2) ---
 
-export const getPosCashStatus = async (req: Request, res: Response) => {
+/**
+ * El cajero solo necesita saber SI la caja está abierta: nunca recibe efectivo esperado,
+ * fondo, resúmenes de cobros ni movimientos (eso es información de la pestaña Caja).
+ */
+function redactCashSessionForCashier(session: any) {
+  if (!session) return null;
+  return {
+    idCashSession: session.idCashSession,
+    branchId: session.branchId,
+    branchName: session.branchName,
+    branchCity: session.branchCity,
+    status: session.status,
+    openedAt: session.openedAt,
+    ...(session.alreadyOpen != null ? { alreadyOpen: session.alreadyOpen } : {}),
+  };
+}
+
+export const getPosCashStatus = async (req: CustomRequestI, res: Response) => {
   try {
     const branchId = Number(req.query.branchId);
     const data = await getCashStatus(branchId);
+    if (req.posRole === "cashier") {
+      return res.json({
+        ok: true,
+        data: {
+          open: data.open,
+          session: redactCashSessionForCashier(data.session),
+          expectedCash: null,
+          paymentSummary: null,
+        },
+      });
+    }
     return res.json({ ok: true, data });
   } catch (error: any) {
     return res.status(400).json({
@@ -3334,7 +3362,7 @@ export const openPosCash = async (req: CustomRequestI, res: Response) => {
       message: alreadyOpen
         ? "La caja ya estaba abierta en esta bodega"
         : "Caja abierta",
-      data,
+      data: req.posRole === "cashier" ? redactCashSessionForCashier(data) : data,
     });
   } catch (error: any) {
     return res.status(400).json({

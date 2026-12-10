@@ -80,15 +80,19 @@ router.get("/cash/status", getPosCashStatus);
 router.post("/cash/open", openPosCash);
 router.post("/cash/movements", MiddlePosCashierBlockedRoute, addPosCashMovement);
 router.post("/cash/close", closePosCash);
-router.get("/cash/sessions", listPosCashSessions);
-router.get("/cash/sessions/:id/movements", listPosCashSessionMovements);
-router.get("/cash/sessions/:id", getPosCashSessionById);
+router.get("/cash/sessions", MiddlePosCashierBlockedRoute, listPosCashSessions);
+router.get(
+  "/cash/sessions/:id/movements",
+  MiddlePosCashierBlockedRoute,
+  listPosCashSessionMovements,
+);
+router.get("/cash/sessions/:id", MiddlePosCashierBlockedRoute, getPosCashSessionById);
 
 router.get("/inventory/movements", listInventoryMovements);
 
 router.get("/serials/search", searchPosSerials);
 router.get("/serials/:serial", getPosSerial);
-router.post("/serials", registerPosSerial);
-router.post("/serials/rma", markPosSerialRma);
+router.post("/serials", MiddlePosCashierBlockedRoute, registerPosSerial);
+router.post("/serials/rma", MiddlePosCashierBlockedRoute, markPosSerialRma);
 
 export default router;
