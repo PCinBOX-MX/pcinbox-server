@@ -980,3 +980,24 @@ enum link_pagos_deliveryService {
   Estafeta
   Paquete_Express @map("Paquete Express")
 }
+
+/// Códigos de verificación por correo para el login de admin y cajero.
+model staff_login_codes {
+  id             BigInt    @id @default(autoincrement())
+  challengeId    String    @unique(map: "staff_login_codes_challengeId_key") @db.VarChar(64)
+  idUser         BigInt
+  codeHash       String    @db.VarChar(255)
+  deviceHash     String?   @db.VarChar(64)
+  clientIp       String?   @db.VarChar(64)
+  resendCount    Int       @default(0)
+  verifyAttempts Int       @default(0)
+  lastSentAt     DateTime  @db.DateTime(0)
+  expiresAt      DateTime  @db.DateTime(0)
+  consumedAt     DateTime? @db.DateTime(0)
+  createdAt      DateTime  @default(now()) @db.DateTime(0)
+
+  @@index([idUser], map: "staff_login_codes_idUser_idx")
+  @@index([deviceHash], map: "staff_login_codes_deviceHash_idx")
+  @@index([createdAt], map: "staff_login_codes_createdAt_idx")
+  @@map("staff_login_codes")
+}

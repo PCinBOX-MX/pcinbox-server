@@ -1,6 +1,9 @@
 import { Router } from "express";
 import {
   Login,
+  LoginVerifyCode,
+  LoginResendCode,
+  SessionInfo,
   Register,
   ResendRegisterCode,
   ConfirmRegister,
@@ -22,6 +25,9 @@ const upload = multer({ storage: memoryStorage() });
 const router = Router();
 
 router.post("/login", Login);
+router.post("/login/verify", LoginVerifyCode);
+router.get("/session", MiddleAuthRoute, SessionInfo);
+router.post("/login/resend-code", LoginResendCode);
 router.post("/loginGoogle", LoginGoogle);
 router.post("/register", Register);
 router.post("/register/resend-code", ResendRegisterCode);
