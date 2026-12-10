@@ -37,7 +37,7 @@ export function clearAuthCookie(res: Response) {
 
 /** Bearer header primero; si no, cookie httpOnly. */
 export function extractAuthToken(req: {
-  headers: { authorization?: string };
+  headers: { authorization?: string | undefined };
   cookies?: Record<string, string | undefined>;
 }): string | null {
   const authHeader = req.headers.authorization;
