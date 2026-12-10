@@ -20,6 +20,7 @@ import {
   resendRegisterVerificationCode,
 } from "../../services/registerEmailVerification.service";
 import { resolveClientIp } from "../../utils/http-rate-limiter.util";
+import { safeEqual } from "../../utils/safeEqual.util";
 import {
   clearAuthCookie,
   setAuthCookie,
@@ -355,8 +356,25 @@ export const ConfirmRegister = async (req: Request, res: Response) => {
   }
 };
 
+/**
+ * Esta ruta NO recibe ni valida un token de Google: confía en que quien llama ya verificó
+ * la identidad con Google. Por eso solo la puede invocar el servidor Next del cliente
+ * (callback de NextAuth), que presenta un secreto compartido (GOOGLE_LOGIN_SECRET).
+ * Sin ese secreto cualquiera podría pedir una sesión para cualquier correo.
+ */
+function isTrustedGoogleLoginCaller(req: Request): boolean {
+  const secret = process.env.GOOGLE_LOGIN_SECRET?.trim() || "";
+  if (secret.length < 32) return false; // sin configurar (o débil): cerrado
+  const provided = String(req.headers["x-google-login-secret"] || "").trim();
+  return Boolean(provided) && safeEqual(provided, secret);
+}
+
 export const LoginGoogle = async (req: Request, res: Response) => {
   try {
+    if (!isTrustedGoogleLoginCaller(req)) {
+      return res.status(403).json({ ok: false, message: "No autorizado" });
+    }
+
     const { email, name } = req.body;
 
     if (!email || !name) {
