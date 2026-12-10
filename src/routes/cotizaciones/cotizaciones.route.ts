@@ -24,8 +24,9 @@ import {
   updateAdminQuoteCartQuantity,
 } from "../../controllers/cotizaciones/adminQuoteCart.controller";
 import {
-  MiddleAdminRoute,
   MiddleAuthRoute,
+  MiddleQuotesRoute,
+  MiddleAdminOnlyRoute,
 } from "../../middleware/index.middleware";
 import {
   createTemporaryQuoteName,
@@ -84,95 +85,95 @@ router.post("/", MiddleAuthRoute, uploadQuotePdf, createQuote);
 router.get(
   "/admin/products/search",
   MiddleAuthRoute,
-  MiddleAdminRoute,
+  MiddleQuotesRoute,
   searchAdminQuoteProducts,
 );
 router.get(
   "/admin/products/availability",
   MiddleAuthRoute,
-  MiddleAdminRoute,
+  MiddleQuotesRoute,
   getAdminQuoteProductAvailability,
 );
 router.get(
   "/admin/import/:quoteNumber",
   MiddleAuthRoute,
-  MiddleAdminRoute,
+  MiddleQuotesRoute,
   getAdminQuoteImport,
 );
 router.post(
   "/admin/import/:quoteNumber",
   MiddleAuthRoute,
-  MiddleAdminRoute,
+  MiddleQuotesRoute,
   markAdminQuoteImported,
 );
 router.post(
   "/admin/import/:quoteNumber/unlink",
   MiddleAuthRoute,
-  MiddleAdminRoute,
+  MiddleQuotesRoute,
   unlinkAdminQuoteImport,
 );
-router.get("/admin/cart", MiddleAuthRoute, MiddleAdminRoute, getAdminQuoteCart);
+router.get("/admin/cart", MiddleAuthRoute, MiddleQuotesRoute, getAdminQuoteCart);
 router.post(
   "/admin/cart/replace",
   MiddleAuthRoute,
-  MiddleAdminRoute,
+  MiddleQuotesRoute,
   replaceAdminQuoteCart,
 );
 router.post(
   "/admin/cart/merge",
   MiddleAuthRoute,
-  MiddleAdminRoute,
+  MiddleQuotesRoute,
   mergeAdminQuoteCart,
 );
 router.post(
   "/admin/cart/live",
   MiddleAuthRoute,
-  MiddleAdminRoute,
+  MiddleQuotesRoute,
   syncAdminQuoteCartLive,
 );
 router.post(
   "/admin/cart/lines",
   MiddleAuthRoute,
-  MiddleAdminRoute,
+  MiddleQuotesRoute,
   addAdminQuoteCartLine,
 );
 router.post(
   "/admin/cart/lines/quantity",
   MiddleAuthRoute,
-  MiddleAdminRoute,
+  MiddleQuotesRoute,
   updateAdminQuoteCartQuantity,
 );
 router.delete(
   "/admin/cart/lines/:idProduct",
   MiddleAuthRoute,
-  MiddleAdminRoute,
+  MiddleQuotesRoute,
   removeAdminQuoteCartLine,
 );
-router.delete("/admin/cart", MiddleAuthRoute, MiddleAdminRoute, clearAdminQuoteCart);
+router.delete("/admin/cart", MiddleAuthRoute, MiddleQuotesRoute, clearAdminQuoteCart);
 router.post(
   "/admin",
   MiddleAuthRoute,
-  MiddleAdminRoute,
+  MiddleQuotesRoute,
   uploadQuotePdf,
   createAdminQuote,
 );
-router.get("/admin", MiddleAuthRoute, MiddleAdminRoute, listAdminQuotes);
+router.get("/admin", MiddleAuthRoute, MiddleQuotesRoute, listAdminQuotes);
 router.get(
   "/admin/:id/cost-summary",
   MiddleAuthRoute,
-  MiddleAdminRoute,
+  MiddleQuotesRoute,
   getAdminQuoteCostSummary,
 );
 router.get(
   "/admin/:id/content",
   MiddleAuthRoute,
-  MiddleAdminRoute,
+  MiddleQuotesRoute,
   streamAdminQuote,
 );
 router.delete(
   "/admin/:id",
   MiddleAuthRoute,
-  MiddleAdminRoute,
+  MiddleAdminOnlyRoute,
   archiveAdminQuote,
 );
 

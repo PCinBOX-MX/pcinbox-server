@@ -84,6 +84,7 @@ model users {
   name           String           @db.VarChar(100)
   lastname       String?          @db.VarChar(100)
   email          String           @db.VarChar(100)
+  username       String?          @unique(map: "users_username_key") @db.VarChar(40)
   password       String?          @db.VarChar(255)
   phone          String?          @db.VarChar(45)
   phonePromptDismissedAt DateTime? @db.DateTime(0)
@@ -483,6 +484,8 @@ model pos_sales {
   customerEmail    String?             @db.VarChar(255)
   customerPhone    String?             @db.VarChar(45)
   paymentLinkUrl   String?             @db.Text
+  /// Vencimiento del link de pago (15 min desde su creación).
+  paymentLinkExpiresAt DateTime?       @db.DateTime(0)
   checkoutLinkUrl  String?             @db.Text
   linkReferencia   String?             @db.VarChar(64)
   idLinkPago       Int?
@@ -654,6 +657,7 @@ enum pos_payment_method {
   tarjeta_debito_sucursal
   transferencia_bancaria
   openpay_link
+  mercadopago_link
   otro
 }
 
@@ -795,8 +799,14 @@ model link_pagos {
   payment_plan    Int?
   deliveryService link_pagos_deliveryService?
   purchaseId      String?                     @db.Text
+  /// Motivo legible del último rechazo del pago (links de pago POS).
+  failureReason   String?                     @db.VarChar(500)
+  /// Cómo pagó el cliente, en detalle (tarjeta/marca/últimos 4, saldo, transferencia, efectivo).
+  payMethodDetail String?                     @db.VarChar(255)
   invoiceNumber   String?                     @db.Text
   guia            String?                     @db.Text
+
+  @@index([referencia], map: "idx_link_pagos_referencia")
 }
 
 model purchases {
@@ -841,6 +851,7 @@ enum users_role {
   provider
   admin
   support
+  cashier
 }
 
 enum carts_status {
@@ -969,4 +980,43 @@ enum link_pagos_deliveryType {
 enum link_pagos_deliveryService {
   Estafeta
   Paquete_Express @map("Paquete Express")
+}
+
+/// Códigos de verificación por correo para el login de admin y cajero.
+model staff_login_codes {
+  id             BigInt    @id @default(autoincrement())
+  challengeId    String    @unique(map: "staff_login_codes_challengeId_key") @db.VarChar(64)
+  idUser         BigInt
+  codeHash       String    @db.VarChar(255)
+  deviceHash     String?   @db.VarChar(64)
+  clientIp       String?   @db.VarChar(64)
+  resendCount    Int       @default(0)
+  verifyAttempts Int       @default(0)
+  lastSentAt     DateTime  @db.DateTime(0)
+  expiresAt      DateTime  @db.DateTime(0)
+  consumedAt     DateTime? @db.DateTime(0)
+  lockedAt       DateTime? @db.DateTime(0)
+  verifyingUntil DateTime? @db.DateTime(0)
+  createdAt      DateTime  @default(now()) @db.DateTime(0)
+
+  @@index([idUser], map: "staff_login_codes_idUser_idx")
+  @@index([deviceHash], map: "staff_login_codes_deviceHash_idx")
+  @@index([createdAt], map: "staff_login_codes_createdAt_idx")
+  @@map("staff_login_codes")
+}
+
+/// Dispositivos/navegadores de confianza del personal (admin y cajero): tras verificar el
+/// código, ese navegador no vuelve a pedirlo hasta que expire. Se guarda solo el hash.
+model staff_trusted_devices {
+  id         BigInt    @id @default(autoincrement())
+  idUser     BigInt
+  tokenHash  String    @unique(map: "staff_trusted_devices_tokenHash_key") @db.VarChar(64)
+  userAgent  String?   @db.VarChar(255)
+  clientIp   String?   @db.VarChar(64)
+  createdAt  DateTime  @default(now()) @db.DateTime(0)
+  expiresAt  DateTime  @db.DateTime(0)
+  lastUsedAt DateTime? @db.DateTime(0)
+
+  @@index([idUser], map: "staff_trusted_devices_idUser_idx")
+  @@map("staff_trusted_devices")
 }

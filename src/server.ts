@@ -34,6 +34,8 @@ import {
 import { closeRedisClient, redisPing } from "./infra/redis/redis.client";
 import { closeMailQueue } from "./queues/mail.queue";
 import { startMailWorker, stopMailWorker } from "./workers/mail.worker";
+import { startStalePendingJob, stopStalePendingJob } from "./services/pos/posStalePending.service";
+import { startLinkConsistencyJob, stopLinkConsistencyJob } from "./services/pos/posLinkConsistency.service";
 import { isQueueEnabled } from "./config/queue-redis";
 
 const server = express();
@@ -68,7 +70,8 @@ const allowedOrigins = [
   "https://admin-qa.pcinbox.com.mx",
   "https://client-qa.pcinbox.com.mx",
   "https://admon.pcinbox.com.mx",
-  "http://2.25.81.247:3004"
+  "http://2.25.81.247:3004",
+  "http://localhost:57822",
 ];
 
 server.use(helmet());
@@ -91,9 +94,9 @@ server.use((req, res, next) => {
   res.setHeader(
     "Content-Security-Policy",
     "default-src 'self'; " +
-    "script-src 'self'; " +
-    "img-src 'self' https://ik.imagekit.io data:; " +
-    "style-src 'self' 'unsafe-inline';",
+      "script-src 'self'; " +
+      "img-src 'self' https://ik.imagekit.io data:; " +
+      "style-src 'self' 'unsafe-inline';",
   );
 
   next();
@@ -141,6 +144,8 @@ const startServer = async () => {
     invalidatePosCatalogIndex();
   });
   await startMailWorker();
+  startStalePendingJob();
+  startLinkConsistencyJob();
   server.listen(Number(process.env.PORT) || 8000, () => {
     console.log(`Server running in the por ${process.env.SERVER_PORT || 8000}`);
     console.log(`Access front end ${allowedOrigins}`);
@@ -149,6 +154,8 @@ const startServer = async () => {
 };
 
 const shutdownQueues = async () => {
+  stopStalePendingJob();
+  stopLinkConsistencyJob();
   await stopMailWorker();
   await closeMailQueue();
   await closeRedisClient();

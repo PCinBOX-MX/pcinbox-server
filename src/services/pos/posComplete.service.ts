@@ -8,11 +8,12 @@ type PendingSerialLine = {
   serials: string[];
   warrantyMonths?: number | null;
   warrantyMode?: string | null;
+  productUpc?: string | null;
 };
 
 /**
  * Completa una venta POS en pending_payment.
- * El stock ya se reservó al crear el pending (OpenPay); aquí solo se confirma estado + series.
+ * El stock ya se reservó al crear el pending (link de pago); aquí solo se confirma estado + series.
  */
 export async function completePendingPosSale(params: {
   idPosSale?: number | null;
@@ -20,7 +21,9 @@ export async function completePendingPosSale(params: {
   linkReferencia?: string | null;
   userId?: number | null;
   note?: string | null;
-  source?: "manual" | "openpay_webhook";
+  /** Cómo pagó el cliente (tarjeta/marca/últimos 4, saldo, transferencia…); queda en el ticket. */
+  paymentDetail?: string | null;
+  source?: "manual" | "openpay_webhook" | "mercadopago_webhook";
 }) {
   const source = params.source || "manual";
   const note = params.note ? String(params.note).slice(0, 2000) : null;
@@ -90,6 +93,16 @@ export async function completePendingPosSale(params: {
       return { sale: fresh!, alreadyCompleted: true as const };
     }
 
+    if (params.paymentDetail) {
+      await tx.pos_payments.updateMany({
+        where: {
+          posSaleId: sale.idPosSale,
+          method: { in: ["mercadopago_link", "openpay_link"] },
+        },
+        data: { reference: String(params.paymentDetail).slice(0, 255) },
+      });
+    }
+
     const userId =
       params.userId && Number.isSafeInteger(params.userId)
         ? params.userId
@@ -141,6 +154,7 @@ export async function completePendingPosSale(params: {
           customerName: sale.customerName,
           warrantyMonths: line.warrantyMonths ?? null,
           warrantyMode: line.warrantyMode ?? null,
+          productUpc: line.productUpc ?? null,
         });
       }
     }

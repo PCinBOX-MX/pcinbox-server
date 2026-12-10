@@ -131,3 +131,80 @@ test("la cuota llega a cero exactamente después de tres generaciones", () => {
     "2026-08-07T10:00:00.000Z",
   );
 });
+
+const serviceLine = (overrides: Record<string, unknown> = {}) => ({
+  productId: "1700000000001",
+  quantity: 2,
+  storeId: null,
+  unitPrice: 350,
+  manual: true,
+  manualKind: "service",
+  name: "Mantenimiento",
+  service: {
+    serviceType: "Mantenimiento",
+    equipment: [
+      {
+        quantity: 1,
+        description: "Laptop HP Pavilion 15",
+        serialNumber: "SN123",
+        physicalCondition: "Rayones leves",
+      },
+    ],
+    failureOrRequestedService: "No enciende",
+    technicalObservationsOnReceipt: "Cargador incluido",
+    warrantyMode: "months",
+    warrantyMonths: 3,
+    warrantyUnit: "months",
+  },
+  ...overrides,
+});
+
+test("conserva el servicio sin catálogo con equipo, falla y garantía", () => {
+  const parsed = parseCheckoutContext(
+    JSON.stringify({ mode: "cart", lines: [serviceLine()] }),
+    2,
+  );
+  assert.ok(parsed);
+  const line = parsed.lines[0];
+  assert.equal(line?.manual, true);
+  assert.equal(line?.manualKind, "service");
+  assert.equal(line?.service?.equipment[0]?.description, "Laptop HP Pavilion 15");
+  assert.equal(line?.service?.failureOrRequestedService, "No enciende");
+  assert.equal(line?.service?.warrantyMonths, 3);
+});
+
+test("rechaza un servicio sin equipo, sin falla o sin garantía", () => {
+  const base = serviceLine().service;
+  const bad = [
+    { ...base, equipment: [] },
+    { ...base, failureOrRequestedService: " " },
+    { ...base, warrantyMode: "" },
+    { ...base, warrantyMode: "months", warrantyMonths: 0 },
+    { ...base, equipment: [{ ...base.equipment[0], physicalCondition: "" }] },
+  ];
+  for (const service of bad) {
+    assert.equal(
+      parseCheckoutContext(
+        JSON.stringify({ mode: "cart", lines: [serviceLine({ service })] }),
+        2,
+      ),
+      null,
+    );
+  }
+});
+
+test("un servicio y un producto sin catálogo con el mismo nombre no comparten firma", () => {
+  const asService = parseCheckoutContext(
+    JSON.stringify({ mode: "cart", lines: [serviceLine()] }),
+    2,
+  );
+  const asProduct = parseCheckoutContext(
+    JSON.stringify({
+      mode: "cart",
+      lines: [serviceLine({ manualKind: undefined, service: undefined })],
+    }),
+    2,
+  );
+  assert.ok(asService && asProduct);
+  assert.notEqual(asService.cartHash, asProduct.cartHash);
+});

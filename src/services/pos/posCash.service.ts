@@ -157,6 +157,27 @@ export async function requireOpenCashSession(
   branchId: number,
   tx: Prisma.TransactionClient | typeof prisma = prisma,
 ) {
+  // Dentro de una transacción: bloquea la fila de la sesión (FOR UPDATE) para que un
+  // cobro en efectivo y el cierre de caja no se crucen (movimiento en caja ya cerrada
+  // o corte calculado sin ese cobro). Se hace como PRIMERA lectura para no escalar locks.
+  if (tx !== prisma) {
+    const locked = await (tx as Prisma.TransactionClient).$queryRaw<
+      Array<{ idCashSession: bigint | number }>
+    >`
+      SELECT idCashSession FROM pos_cash_sessions
+      WHERE branchId = ${branchId} AND status = 'open'
+      ORDER BY openedAt DESC LIMIT 1 FOR UPDATE
+    `;
+    if (locked[0]) {
+      const row = await tx.pos_cash_sessions.findFirst({
+        where: { idCashSession: locked[0].idCashSession },
+      });
+      if (row) return row;
+    }
+    throw new Error(
+      "No hay caja abierta en esta bodega. Abre caja antes de cobrar en efectivo.",
+    );
+  }
   const open = await getOpenCashSession(branchId, tx);
   if (!open) {
     throw new Error(
@@ -331,6 +352,8 @@ export async function closeCashSession(params: {
   closingCounted: number;
   notes?: string | null;
   differenceReason?: string | null;
+  /** Cierre a ciegas (cajero): los errores no revelan montos esperados. */
+  hideAmounts?: boolean;
 }) {
   const { branchId, userId, notes } = params;
   const closingCounted = money(params.closingCounted);
@@ -353,7 +376,9 @@ export async function closeCashSession(params: {
 
       if (hasDiff && differenceReason.length < 5) {
         throw new Error(
-          `Hay descuadre de ${difference.toFixed(2)}. Debes indicar el motivo del descuadre (mín. 5 caracteres) antes de cerrar.`,
+          params.hideAmounts
+            ? "El conteo no coincide con lo registrado. Indica el motivo del descuadre (mín. 5 caracteres) para cerrar."
+            : `Hay descuadre de ${difference.toFixed(2)}. Debes indicar el motivo del descuadre (mín. 5 caracteres) antes de cerrar.`,
         );
       }
 
@@ -500,6 +525,7 @@ async function summarizeSessionPayments(cashSessionId: number) {
     tarjeta_debito_sucursal: 0,
     transferencia_bancaria: 0,
     openpay_link: 0,
+    mercadopago_link: 0,
     otro: 0,
   };
 
@@ -534,16 +560,33 @@ async function summarizeSessionPayments(cashSessionId: number) {
   };
 }
 
+/** Sesiones donde el usuario participó (abrió, cerró, movió efectivo o cobró). */
+function sessionInvolvesUser(userId: number): Prisma.pos_cash_sessionsWhereInput {
+  return {
+    OR: [
+      { openedByUserId: userId },
+      { closedByUserId: userId },
+      { movements: { some: { userId } } },
+      { sales: { some: { cashierUserId: userId } } },
+    ],
+  };
+}
+
 export async function listCashSessions(params: {
   branchId?: number | null;
   page?: number;
   limit?: number;
+  /** cashier: solo sesiones donde participó. */
+  onlyUserId?: number | null;
 }) {
   const page = Math.max(1, params.page || 1);
   const limit = Math.min(50, Math.max(1, params.limit || 15));
   const where: Prisma.pos_cash_sessionsWhereInput = {};
   if (params.branchId && Number.isSafeInteger(params.branchId)) {
     where.branchId = params.branchId;
+  }
+  if (params.onlyUserId != null) {
+    Object.assign(where, sessionInvolvesUser(params.onlyUserId));
   }
 
   const [total, rows] = await Promise.all([
@@ -572,10 +615,28 @@ export async function listCashSessions(params: {
   };
 }
 
-export async function getCashSessionById(id: number) {
+export async function getCashSessionById(
+  id: number,
+  onlyUserId: number | null = null,
+) {
   const session = await prisma.pos_cash_sessions.findFirst({
-    where: { idCashSession: id },
-    include: sessionInclude,
+    where: {
+      idCashSession: id,
+      ...(onlyUserId != null ? sessionInvolvesUser(onlyUserId) : {}),
+    },
+    include:
+      onlyUserId != null
+        ? {
+            ...sessionInclude,
+            // cashier: la vista previa solo muestra sus propios movimientos.
+            movements: {
+              where: { userId: onlyUserId },
+              orderBy: { createdAt: "desc" as const },
+              take: CASH_SESSION_MOVEMENTS_PREVIEW,
+              include: movementUserInclude,
+            },
+          }
+        : sessionInclude,
   });
   if (!session) return null;
   const expected =
@@ -591,6 +652,8 @@ export async function listCashSessionMovements(params: {
   sessionId: number;
   page?: number;
   limit?: number;
+  /** cashier: solo sus movimientos y solo si participó en la sesión. */
+  onlyUserId?: number | null;
 }) {
   const sessionId = params.sessionId;
   if (!Number.isSafeInteger(sessionId) || sessionId <= 0) {
@@ -600,13 +663,20 @@ export async function listCashSessionMovements(params: {
   const page = Math.max(1, params.page || 1);
   const limit = Math.min(100, Math.max(1, params.limit || 30));
 
+  const onlyUserId = params.onlyUserId ?? null;
   const session = await prisma.pos_cash_sessions.findFirst({
-    where: { idCashSession: sessionId },
+    where: {
+      idCashSession: sessionId,
+      ...(onlyUserId != null ? sessionInvolvesUser(onlyUserId) : {}),
+    },
     include: sessionMetaInclude,
   });
   if (!session) return null;
 
-  const where = { cashSessionId: session.idCashSession };
+  const where = {
+    cashSessionId: session.idCashSession,
+    ...(onlyUserId != null ? { userId: onlyUserId } : {}),
+  };
   const [total, rows] = await Promise.all([
     prisma.pos_cash_movements.count({ where }),
     prisma.pos_cash_movements.findMany({
