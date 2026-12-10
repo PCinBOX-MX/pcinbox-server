@@ -57,7 +57,7 @@
     "resend": "^6.12.3",
     "tsx": "^4.20.3",
     "typescript": "^5.9.2",
-    "xlsx": "^0.18.5"
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@types/bcrypt": "^6.0.0",
