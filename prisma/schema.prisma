@@ -1003,3 +1003,19 @@ model staff_login_codes {
   @@index([createdAt], map: "staff_login_codes_createdAt_idx")
   @@map("staff_login_codes")
 }
+
+/// Dispositivos/navegadores de confianza del personal (admin y cajero): tras verificar el
+/// código, ese navegador no vuelve a pedirlo hasta que expire. Se guarda solo el hash.
+model staff_trusted_devices {
+  id         BigInt    @id @default(autoincrement())
+  idUser     BigInt
+  tokenHash  String    @unique(map: "staff_trusted_devices_tokenHash_key") @db.VarChar(64)
+  userAgent  String?   @db.VarChar(255)
+  clientIp   String?   @db.VarChar(64)
+  createdAt  DateTime  @default(now()) @db.DateTime(0)
+  expiresAt  DateTime  @db.DateTime(0)
+  lastUsedAt DateTime? @db.DateTime(0)
+
+  @@index([idUser], map: "staff_trusted_devices_idUser_idx")
+  @@map("staff_trusted_devices")
+}

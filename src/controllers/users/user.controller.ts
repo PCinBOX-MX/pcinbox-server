@@ -20,6 +20,10 @@ import {
 } from "../../services/registerEmailVerification.service";
 import { resolveClientIp } from "../../utils/http-rate-limiter.util";
 import {
+  isTrustedDevice,
+  issueTrustedDevice,
+} from "../../services/staffTrustedDevice.service";
+import {
   resendStaffLoginChallenge,
   startStaffLoginChallenge,
   staffLoginRequiresCode,
@@ -67,7 +71,7 @@ async function buildLoginSuccess(user: LoginUser) {
 /** Paso 2 del login de admin/cajero: valida el código y entrega el token. */
 export const LoginVerifyCode = async (req: Request, res: Response) => {
   try {
-    const { challengeId, code } = req.body || {};
+    const { challengeId, code, trustDevice } = req.body || {};
     const result = await verifyStaffLoginChallenge(challengeId, code);
     if (!result.ok) {
       if ("retryAfterSeconds" in result) {
@@ -91,7 +95,21 @@ export const LoginVerifyCode = async (req: Request, res: Response) => {
         message: "La cuenta ya no está disponible. Inicia sesión de nuevo.",
       });
     }
-    return res.status(200).json(await buildLoginSuccess(user));
+    const success = await buildLoginSuccess(user);
+    // "Recordar este navegador": el servidor emite la llave del dispositivo habitual.
+    if (trustDevice === true) {
+      try {
+        const trust = await issueTrustedDevice(user.idUser, {
+          userAgent: String(req.headers["user-agent"] || ""),
+          clientIp: resolveClientIp(req),
+        });
+        (success.data as Record<string, unknown>).trustToken = trust.token;
+        (success.data as Record<string, unknown>).trustDays = trust.days;
+      } catch (error: any) {
+        writeErrorLogs(`issueTrustedDevice: ${error?.message || error}`);
+      }
+    }
+    return res.status(200).json(success);
   } catch (error: any) {
     writeErrorLogs(`LoginVerifyCode: ${error?.message || error}`);
     return res.status(500).json({ ok: false, message: "Error interno del servidor" });
@@ -140,7 +158,7 @@ export const LoginResendCode = async (req: Request, res: Response) => {
 
 export const Login = async (req: Request, res: Response) => {
   try {
-    const { email, password, deviceId } = req.body;
+    const { email, password, deviceId, trustToken } = req.body;
 
     if (!email || !password) {
       return res
@@ -187,7 +205,13 @@ export const Login = async (req: Request, res: Response) => {
     }
 
     // Admin y cajero: el acceso se completa con un código enviado al correo.
-    if (staffLoginRequiresCode(slcUser.role)) {
+    // Navegador habitual (llave emitida por el servidor y vigente): entra sin código.
+    // Un navegador nuevo, otro equipo, modo privado o datos borrados no la tienen.
+    const trusted =
+      staffLoginRequiresCode(slcUser.role) &&
+      (await isTrustedDevice(slcUser.idUser, trustToken));
+
+    if (staffLoginRequiresCode(slcUser.role) && !trusted) {
       const challenge = await startStaffLoginChallenge(
         {
           idUser: slcUser.idUser,

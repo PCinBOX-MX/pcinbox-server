@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { prisma } from "../db/prismaClient";
 import { hasPassword, verifyPassword, writeErrorLogs } from "./index.service";
 import { dispatchTemplateEmail } from "./mail-dispatch.service";
+import { trustedDeviceDays } from "./staffTrustedDevice.service";
 
 /** Roles del panel que deben confirmar un código por correo en cada inicio de sesión. */
 const STAFF_2FA_ROLES = new Set(["admin", "cashier"]);
@@ -249,6 +250,7 @@ async function startStaffLoginChallengeInner(
       expiresInMinutes: STAFF_CODE_TTL_MINUTES,
       cooldownSeconds: STAFF_RESEND_COOLDOWN_SECONDS,
       maxResends: STAFF_MAX_RESENDS,
+      trustDays: trustedDeviceDays(),
     },
   };
 }
