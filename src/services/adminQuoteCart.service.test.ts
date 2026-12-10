@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  normalizeStoredQuoteLine,
   sliceQuoteCart,
   upsertQuoteCartLine,
   type StoredQuoteLine,
@@ -66,4 +67,33 @@ test("re-agregar no sobrescribe precio ni nombre de la línea existente", () => 
   assert.equal(result.lines[0]?.price, 99.5);
   assert.equal(result.lines[0]?.name, "Precio negociado");
   assert.equal(result.lines[0]?.manual, true);
+});
+
+test("el carrito conserva el servicio sin catálogo y rechaza uno incompleto", () => {
+  const base = {
+    idProduct: 1700000000001,
+    name: "Diagnóstico",
+    price: 200,
+    quantity: 1,
+    manual: true,
+    manualKind: "service",
+    service: {
+      serviceType: "Diagnóstico",
+      equipment: [
+        { quantity: 1, description: "PC de escritorio", serialNumber: "", physicalCondition: "Buen estado" },
+      ],
+      failureOrRequestedService: "Se reinicia sola",
+      technicalObservationsOnReceipt: "",
+      warrantyMode: "none",
+      warrantyMonths: null,
+      warrantyUnit: null,
+    },
+  };
+  const ok = normalizeStoredQuoteLine(base);
+  assert.equal(ok?.manualKind, "service");
+  assert.equal(ok?.service?.equipment[0]?.description, "PC de escritorio");
+  assert.equal(
+    normalizeStoredQuoteLine({ ...base, service: { ...base.service, equipment: [] } }),
+    null,
+  );
 });

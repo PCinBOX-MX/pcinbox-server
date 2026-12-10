@@ -1,5 +1,9 @@
 import { cacheDel, cacheGetJson, cacheSetJson } from "../infra/redis/cache.util";
-import { normalizeQuoteNumber } from "./quoteLines.service";
+import {
+  normalizeQuoteNumber,
+  parseQuoteServiceDetail,
+  type QuoteServiceDetail,
+} from "./quoteLines.service";
 
 export const QUOTE_CART_PAGE_SIZE = 4;
 export const QUOTE_CART_MAX_LINES = 100;
@@ -27,6 +31,9 @@ export type StoredQuoteLine = {
   manual?: boolean;
   warrantyMonths?: number | null;
   warrantyMode?: string | null;
+  /** Servicio sin catálogo: lleva equipo, falla y garantía en `service`. */
+  manualKind?: "service";
+  service?: QuoteServiceDetail;
 };
 
 export type QuoteCartPage = {
@@ -106,6 +113,14 @@ export function normalizeStoredQuoteLine(raw: unknown): StoredQuoteLine | null {
   const warrantyModeRaw = String(line.warrantyMode || "").trim();
   const warrantyMode = warrantyModeRaw ? warrantyModeRaw.slice(0, 32) : null;
 
+  const manual = line.manual === true;
+  const service =
+    manual && line.manualKind === "service"
+      ? parseQuoteServiceDetail(line.service, name)
+      : null;
+  // Un servicio sin sus datos no se puede cobrar en el POS: se rechaza aquí.
+  if (manual && line.manualKind === "service" && !service) return null;
+
   return {
     idProduct,
     name: name.slice(0, 180),
@@ -119,9 +134,10 @@ export function normalizeStoredQuoteLine(raw: unknown): StoredQuoteLine | null {
     stock: Number.isFinite(Number(line.stock)) ? Number(line.stock) : 0,
     stocksByBranch,
     quantity,
-    manual: line.manual === true,
+    manual,
     warrantyMonths,
     warrantyMode,
+    ...(service ? { manualKind: "service" as const, service } : {}),
   };
 }
 

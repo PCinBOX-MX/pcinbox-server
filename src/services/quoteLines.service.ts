@@ -7,7 +7,104 @@ export type StoredQuoteLine = {
   manual?: boolean;
   name?: string;
   upc?: string | null;
+  /** Línea manual que es un servicio (taller). Sin esto es un producto. */
+  manualKind?: "service";
+  /** Datos del servicio sin catálogo: equipo, falla y garantía. */
+  service?: QuoteServiceDetail;
 };
+
+export type QuoteServiceEquipment = {
+  quantity: number;
+  description: string;
+  serialNumber: string;
+  physicalCondition: string;
+};
+
+/** Servicio sin catálogo capturado en la cotización; el POS lo recibe completo. */
+export type QuoteServiceDetail = {
+  serviceType: string;
+  equipment: QuoteServiceEquipment[];
+  failureOrRequestedService: string;
+  technicalObservationsOnReceipt: string;
+  warrantyMode: "months" | "none" | "service_center";
+  /** Cantidad en la unidad elegida (warrantyUnit). Null si no hay meses/años. */
+  warrantyMonths: number | null;
+  warrantyUnit: "months" | "years" | null;
+};
+
+const SERVICE_MAX_EQUIPMENT = 20;
+
+/** Null si falta algo que el POS exige para cobrar un servicio. */
+export function parseQuoteServiceDetail(
+  raw: unknown,
+  fallbackName: string,
+): QuoteServiceDetail | null {
+  const value = parseJsonValue(raw);
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const obj = value as Record<string, unknown>;
+
+  const equipmentRaw = Array.isArray(obj.equipment) ? obj.equipment : [];
+  const equipment: QuoteServiceEquipment[] = [];
+  for (const item of equipmentRaw.slice(0, SERVICE_MAX_EQUIPMENT)) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    const description = String(row.description ?? "").trim().slice(0, 300);
+    if (!description) continue;
+    const quantity = Math.min(
+      999,
+      Math.max(1, Math.round(Number(row.quantity) || 1)),
+    );
+    const physicalCondition = String(row.physicalCondition ?? "")
+      .trim()
+      .slice(0, 200);
+    if (!physicalCondition) return null;
+    equipment.push({
+      quantity,
+      description,
+      serialNumber: String(row.serialNumber ?? "").trim().slice(0, 120),
+      physicalCondition,
+    });
+  }
+  if (equipment.length < 1) return null;
+
+  const failure = String(obj.failureOrRequestedService ?? "")
+    .trim()
+    .slice(0, 4000);
+  if (failure.length < 2) return null;
+
+  const modeRaw = String(obj.warrantyMode ?? "").trim();
+  let warrantyMode: QuoteServiceDetail["warrantyMode"];
+  let warrantyMonths: number | null = null;
+  let warrantyUnit: QuoteServiceDetail["warrantyUnit"] = null;
+  if (modeRaw === "months") {
+    const amount = Math.round(Number(obj.warrantyMonths));
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 999) return null;
+    warrantyMode = "months";
+    warrantyMonths = amount;
+    warrantyUnit = obj.warrantyUnit === "years" ? "years" : "months";
+  } else if (modeRaw === "none" || modeRaw === "service_center") {
+    warrantyMode = modeRaw;
+  } else {
+    return null;
+  }
+
+  return {
+    serviceType:
+      String(obj.serviceType ?? "").trim().slice(0, 180) ||
+      String(fallbackName || "").trim().slice(0, 180) ||
+      "Servicio",
+    equipment,
+    failureOrRequestedService: failure,
+    technicalObservationsOnReceipt: String(
+      obj.technicalObservationsOnReceipt ?? "",
+    )
+      .trim()
+      .slice(0, 4000),
+    warrantyMode,
+    warrantyMonths,
+    warrantyUnit,
+  };
+}
 
 export type StoredQuoteDelivery = {
   street: string;
@@ -130,7 +227,12 @@ function parseLinesArray(value: unknown): StoredQuoteLine[] | null {
       const manual = line.manual === true;
       const name = String(line.name ?? "").trim().slice(0, 180);
       const upcRaw = String(line.upc ?? "").trim().slice(0, 32);
+      const isService = manual && line.manualKind === "service";
+      const service = isService
+        ? parseQuoteServiceDetail(line.service, name)
+        : null;
       if (
+        (isService && !service) ||
         !productId ||
         !Number.isInteger(quantity) ||
         quantity < 1 ||
@@ -148,6 +250,7 @@ function parseLinesArray(value: unknown): StoredQuoteLine[] | null {
         storeId,
         unitPrice,
         ...(manual ? { manual: true, name, upc: upcRaw || null } : {}),
+        ...(service ? { manualKind: "service" as const, service } : {}),
       };
     });
   } catch {

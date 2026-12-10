@@ -31,7 +31,9 @@ import {
   normalizeQuoteNumber,
   parseQuoteComments,
   parseQuoteDeliveries,
+  parseQuoteServiceDetail,
   readStoredQuoteLinesPayload,
+  type QuoteServiceDetail,
   type StoredQuoteDelivery,
 } from "../../services/quoteLines.service";
 import {
@@ -70,6 +72,8 @@ type CheckoutLine = {
   manual?: boolean;
   name?: string;
   upc?: string | null;
+  manualKind?: "service";
+  service?: QuoteServiceDetail;
 };
 
 class QuoteLimitError extends Error {
@@ -276,7 +280,12 @@ export const parseCheckoutContext = (
         .trim()
         .replace(/\s+/g, "")
         .slice(0, 32);
+      const isService = manual && line.manualKind === "service";
+      const service = isService
+        ? parseQuoteServiceDetail(line.service, name)
+        : null;
       if (
+        (isService && !service) ||
         !productId ||
         productId.length > 64 ||
         !Number.isInteger(quantity) ||
@@ -295,6 +304,7 @@ export const parseCheckoutContext = (
         storeId,
         unitPrice,
         ...(manual ? { manual: true, name, upc: upc || null } : {}),
+        ...(service ? { manualKind: "service" as const, service } : {}),
       };
     });
     const assemblyRaw = parsed.assemblyPrice;
@@ -339,11 +349,12 @@ export const parseCheckoutContext = (
           `${b.productId}:${b.storeId ?? "null"}:${b.quantity}`,
         ),
       )
-      .map(({ productId, quantity, storeId, manual, name, upc }) => ({
+      .map(({ productId, quantity, storeId, manual, name, upc, manualKind }) => ({
         productId,
         quantity,
         storeId,
         ...(manual ? { manual: true, name, upc: upc || "" } : {}),
+        ...(manualKind === "service" ? { manualKind } : {}),
       }));
     const canonical = JSON.stringify({
       mode: parsed.mode,
@@ -381,10 +392,10 @@ const parsePositiveId = (raw: string | undefined) => {
 };
 
 const retentionDays = () => {
-  const configured = Number(process.env.COTIZACIONES_RETENTION_DAYS || 5);
+  const configured = Number(process.env.COTIZACIONES_RETENTION_DAYS || 10);
   return Number.isInteger(configured) && configured >= 1 && configured <= 365
     ? configured
-    : 5;
+    : 10;
 };
 
 const quotaWhere = (
@@ -476,11 +487,14 @@ const saveUploadedQuote = async (
 
     // Solo identidad/qty/bodega en DB; precios cotizados viven en Keywords del PDF.
     const linesForStorage = checkout.lines.map(
-      ({ productId, quantity, storeId, manual, name, upc }) => ({
+      ({ productId, quantity, storeId, manual, name, upc, manualKind, service }) => ({
         productId,
         quantity,
         storeId,
         ...(manual ? { manual: true, name, upc: upc || null } : {}),
+        ...(manualKind === "service" && service
+          ? { manualKind, service }
+          : {}),
       }),
     );
 
@@ -1188,6 +1202,9 @@ export const getAdminQuoteImport = async (
           stocksByBranch: [] as { branchId: number; label: string; stock: number }[],
           quantity,
           manual: true,
+          ...(line.manualKind === "service" && line.service
+            ? { manualKind: "service" as const, service: line.service }
+            : {}),
         },
       ];
     });

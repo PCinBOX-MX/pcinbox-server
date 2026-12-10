@@ -42,6 +42,7 @@ import {
   quotePublicShippingLabel,
   readStoredQuoteLinesPayload,
   QUOTE_NUMBER_PATTERN as POS_QUOTE_NUMBER_PATTERN,
+  type QuoteServiceDetail,
   type StoredQuoteDelivery,
   type StoredQuoteLine,
 } from "../../services/quoteLines.service";
@@ -79,6 +80,18 @@ import {
   POS_MANUAL_SERVICE_SKU,
 } from "../../services/pos/posManualProduct.service";
 import { buildPosSaleTicketHtml } from "../../services/pos/posTicketHtml.service";
+import {
+  cancelPaymentLinkOnPasarela,
+  ensureMercadoPagoLinkForSale,
+} from "../../services/pos/posPaymentLink.service";
+import {
+  LinkRevalidationError,
+  revalidateSaleForNewLink,
+} from "../../services/pos/posLinkRevalidate.service";
+import { completePendingPosSale } from "../../services/pos/posComplete.service";
+import crypto from "crypto";
+import { posOwnScopeUserId } from "../../utils/posScope.util";
+import { posLinkCode } from "../../services/pos/posLinkCode";
 import {
   isPosCostProvider,
   loadPosCostProviderProductIds,
@@ -222,6 +235,8 @@ function settlePosPayments(
 async function resolvePosRole(
   req: CustomRequestI,
 ): Promise<"admin" | "support"> {
+  // cashier opera con las mismas reglas que support (solo cambia su alcance de datos).
+  if (req.posRole === "cashier") return "support";
   if (req.posRole === "admin" || req.posRole === "support") {
     return req.posRole;
   }
@@ -230,7 +245,7 @@ async function resolvePosRole(
     where: { idUser: userId, active: 1 },
     select: { role: true },
   });
-  if (user?.role === "support") return "support";
+  if (user?.role === "support" || user?.role === "cashier") return "support";
   return "admin";
 }
 
@@ -497,6 +512,10 @@ function serializeSale(sale: any) {
     cashierUserId: Number(sale.cashierUserId),
     // Marca comercial fija en UI/tickets; el id real queda en cashierUserId.
     cashierName: "PCinBOX",
+    // Quién cobró realmente (para el historial del panel); cashierName queda como marca.
+    cashierRole: sale.cashier?.role ?? null,
+    cashierRealName:
+      `${sale.cashier?.name || ""} ${sale.cashier?.lastname || ""}`.trim() || null,
     customerUserId: sale.customerUserId ? Number(sale.customerUserId) : null,
     customerName: sale.customerName ||
       (sale.customer
@@ -516,8 +535,13 @@ function serializeSale(sale: any) {
     customerEmail: sale.customerEmail || null,
     customerPhone: sale.customerPhone || null,
     paymentLinkUrl: sale.paymentLinkUrl || null,
+    paymentLinkExpiresAt: sale.paymentLinkExpiresAt
+      ? new Date(sale.paymentLinkExpiresAt).toISOString()
+      : null,
     checkoutLinkUrl: sale.checkoutLinkUrl || null,
     linkReferencia: sale.linkReferencia || null,
+    paymentLinkCode:
+      sale.status === "pending_payment" ? posLinkCode(sale.idLinkPago) : null,
     idLinkPago: sale.idLinkPago != null ? Number(sale.idLinkPago) : null,
     cashSessionId:
       sale.cashSessionId != null ? Number(sale.cashSessionId) : null,
@@ -589,7 +613,7 @@ function serializeSale(sale: any) {
 
 const saleInclude = {
   branches: { select: { name: true, city: true } },
-  cashier: { select: { name: true, lastname: true } },
+  cashier: { select: { name: true, lastname: true, role: true } },
   customer: { select: { name: true, lastname: true, email: true } },
   items: {
     include: {
@@ -614,7 +638,7 @@ const saleInclude = {
 /** Listado historial: sin imágenes, seriales ni eventos (evita saturar con volumen). */
 const saleListInclude = {
   branches: { select: { name: true, city: true } },
-  cashier: { select: { name: true, lastname: true } },
+  cashier: { select: { name: true, lastname: true, role: true } },
   items: {
     select: {
       idPosSaleItem: true,
@@ -710,6 +734,48 @@ export const listPosBranches = async (_req: Request, res: Response) => {
   }
 };
 
+/** Cajeros (rol cashier) para filtrar el historial. Solo admin/support. */
+export const listPosCashiers = async (req: CustomRequestI, res: Response) => {
+  try {
+    if (posOwnScopeUserId(req) != null) {
+      return res.status(403).json({
+        ok: false,
+        message: "No tienes permisos para ver otros cajeros",
+      });
+    }
+    const grouped = await prisma.pos_sales.groupBy({ by: ["cashierUserId"] });
+    const ids = grouped.map((g) => g.cashierUserId);
+    // Solo cajeros: activos (aunque aún no hayan cobrado) o inactivos con cobros previos.
+    const users = await prisma.users.findMany({
+          where: {
+            role: "cashier",
+            OR: [{ active: 1 }, ...(ids.length ? [{ idUser: { in: ids } }] : [])],
+          },
+          select: {
+            idUser: true,
+            name: true,
+            lastname: true,
+            email: true,
+            role: true,
+          },
+        });
+    const data = users
+      .map((u) => ({
+        idUser: Number(u.idUser),
+        name: `${u.name || ""} ${u.lastname || ""}`.trim() || `Usuario ${u.idUser}`,
+        email: u.email,
+        role: u.role,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name, "es"));
+    return res.json({ ok: true, data });
+  } catch (error: any) {
+    return res.status(500).json({
+      ok: false,
+      message: error?.message || "Error al listar cajeros",
+    });
+  }
+};
+
 export const searchPosProductsHandler = async (req: Request, res: Response) => {
   try {
     const q = String(req.query.q || "");
@@ -739,7 +805,7 @@ function normalizePosFolioQuery(raw: string): string[] {
 }
 
 /** Venta de este POS, por folio, para rellenar Cobrar (series vacías). */
-export const getPosSaleByFolio = async (req: Request, res: Response) => {
+export const getPosSaleByFolio = async (req: CustomRequestI, res: Response) => {
   try {
     const candidates = normalizePosFolioQuery(String(req.params.folio || ""));
     if (!candidates.length) {
@@ -751,8 +817,12 @@ export const getPosSaleByFolio = async (req: Request, res: Response) => {
       });
     }
 
+    const scope = posOwnScopeUserId(req);
     const sale = await prisma.pos_sales.findFirst({
-      where: { folio: { in: candidates } },
+      where: {
+        folio: { in: candidates },
+        ...(scope != null ? { cashierUserId: scope } : {}),
+      },
       include: saleInclude,
     });
     if (!sale) {
@@ -761,6 +831,23 @@ export const getPosSaleByFolio = async (req: Request, res: Response) => {
         code: "FOLIO_NOT_FOUND",
         message:
           "No hay una venta de este punto de venta con ese folio. Revisa el número en Historial del POS. No uses un pedido de la tienda en línea. Si el folio sí existe y no carga, reporta a soporte el folio y la hora.",
+      });
+    }
+
+    if (sale.status === "pending_payment") {
+      return res.status(409).json({
+        ok: false,
+        code: "FOLIO_PENDING_PAYMENT",
+        message:
+          "Esta venta tiene un link de pago y todavia no esta pagada, por eso no se puede importar. Espera a que el cliente pague. Si el link vencio, regeneralo en Links de pago. Si la importas y la cobras aqui, el cliente podria pagar dos veces.",
+      });
+    }
+    if (sale.status === "cancelled") {
+      return res.status(409).json({
+        ok: false,
+        code: "FOLIO_CANCELLED",
+        message:
+          "Esta venta esta cancelada, por eso no se puede importar al cobro. Crea una venta nueva.",
       });
     }
 
@@ -870,16 +957,22 @@ export const getPosSaleByFolio = async (req: Request, res: Response) => {
 
 const POS_IMPORT_QTY_MAX = 1000;
 
+/** Producto o servicio sin catálogo de una cotización, listo para el carrito POS. */
+type PosQuoteManualItem = {
+  name: string;
+  upc: string | null;
+  quantity: number;
+  unitPrice: number;
+  /** "service" trae `service` (equipo, falla, garantía) para poder cobrarlo. */
+  manualKind: "product" | "service";
+  service: QuoteServiceDetail | null;
+};
+
 type PreparedPosQuote =
   | {
       ok: true;
       scaledByIndex: number[];
-      manualItems: Array<{
-        name: string;
-        upc: string | null;
-        quantity: number;
-        unitPrice: number;
-      }>;
+      manualItems: PosQuoteManualItem[];
       assembly: { unitPrice: number; quantity: number } | null;
       deliveries: StoredQuoteDelivery[];
     }
@@ -917,12 +1010,7 @@ function preparePosQuoteImport(input: {
     hasShipping ||
     equipos > 1;
   const scaledByIndex: number[] = [];
-  const manualItems: Array<{
-    name: string;
-    upc: string | null;
-    quantity: number;
-    unitPrice: number;
-  }> = [];
+  const manualItems: PosQuoteManualItem[] = [];
   let onePcRaw = 0;
 
   const refuse = (message: string, status = 409): PreparedPosQuote => ({
@@ -1002,11 +1090,19 @@ function preparePosQuoteImport(input: {
         );
       }
       onePcRaw += pdf.unitPrice * line.quantity;
+      const isService = line.manualKind === "service";
+      if (isService && !line.service) {
+        return refuse(
+          `El servicio «${storedName}» no trae los datos del equipo. Genera la cotización de nuevo.`,
+        );
+      }
       manualItems.push({
         name: storedName,
-        upc: storedUpc,
+        upc: isService ? null : storedUpc,
         quantity: scaled,
         unitPrice: pdf.unitPrice,
+        manualKind: isService ? "service" : "product",
+        service: isService ? (line.service ?? null) : null,
       });
       continue;
     }
@@ -1085,7 +1181,7 @@ export const getPosQuoteByNumber = async (req: Request, res: Response) => {
         ok: false,
         code: "QUOTE_NOT_FOUND",
         message:
-          "No se encontró esa cotización. Puede que el número sea incorrecto, o que el PDF y sus productos ya se eliminaran automáticamente (se borran a los 5 días desde su creación). Pide al cliente una cotización nueva desde la tienda.",
+          "No se encontró esa cotización. Puede que el número sea incorrecto, o que el PDF y sus productos ya se eliminaran automáticamente (se borran a los 10 días desde su creación). Pide al cliente una cotización nueva desde la tienda.",
       });
     }
 
@@ -1096,7 +1192,7 @@ export const getPosQuoteByNumber = async (req: Request, res: Response) => {
         ok: false,
         code: "QUOTE_EXPIRED",
         message:
-          "Esta cotización ya venció o fue archivada. Los PDF se eliminan automáticamente a los 5 días desde su creación, por lo que no se pueden cargar sus productos al POS. Solicita al cliente que genere una cotización nueva en la tienda.",
+          "Esta cotización ya venció o fue archivada. Los PDF se eliminan automáticamente a los 10 días desde su creación, por lo que no se pueden cargar sus productos al POS. Solicita al cliente que genere una cotización nueva en la tienda.",
         data: {
           quoteNumber: quote.quoteNumber,
           createdAt: quote.createdAt,
@@ -1479,6 +1575,14 @@ export const createPosSale = async (req: CustomRequestI, res: Response) => {
       }
     }
 
+    // Cobro por link de pago: la venta queda pendiente (stock reservado) hasta que MP confirme.
+    const rawPaymentLink = String(req.body?.paymentLink || "");
+    const paymentLinkProvider: "mercadopago" | "openpay" | null =
+      rawPaymentLink === "mercadopago" || rawPaymentLink === "openpay"
+        ? rawPaymentLink
+        : null;
+    const paymentLinkMode = paymentLinkProvider !== null;
+
     const {
       branchId,
       customerUserId,
@@ -1542,7 +1646,7 @@ export const createPosSale = async (req: CustomRequestI, res: Response) => {
       });
     }
 
-    if (!Array.isArray(payments) || payments.length === 0) {
+    if (!paymentLinkMode && (!Array.isArray(payments) || payments.length === 0)) {
       return res.status(400).json({ ok: false, message: "Registra al menos una forma de pago" });
     }
 
@@ -1575,7 +1679,7 @@ export const createPosSale = async (req: CustomRequestI, res: Response) => {
           ok: false,
           code: "QUOTE_EXPIRED",
           message:
-            "La cotización vinculada ya venció (retención 5 días). Quita el vínculo o pide una cotización nueva.",
+            "La cotización vinculada ya venció (retención 10 días). Quita el vínculo o pide una cotización nueva.",
         });
       }
       linkedQuoteLines = parseStoredQuoteLines(linkedQuote.linesJson);
@@ -2086,7 +2190,7 @@ export const createPosSale = async (req: CustomRequestI, res: Response) => {
       amount: number;
       reference: string | null;
     }> = [];
-    for (const raw of payments) {
+    for (const raw of paymentLinkMode ? [] : payments) {
       const method = String(raw.method || "");
       const amount = money(raw.amount);
       if (!PAYMENT_METHODS.has(method)) {
@@ -2115,6 +2219,24 @@ export const createPosSale = async (req: CustomRequestI, res: Response) => {
         method,
         amount,
         reference: referenceRaw || null,
+      });
+    }
+
+    if (paymentLinkMode) {
+      if (!(total > 0)) {
+        return res.status(400).json({
+          ok: false,
+          message: "El total debe ser mayor a 0 para generar un link de pago",
+        });
+      }
+      normalizedPayments.push({
+        method:
+          paymentLinkProvider === "openpay" ? "openpay_link" : "mercadopago_link",
+        amount: total,
+        reference:
+          paymentLinkProvider === "openpay"
+            ? "OpenPay · pendiente de pago"
+            : "Mercado Pago · pendiente de pago",
       });
     }
 
@@ -2218,7 +2340,9 @@ export const createPosSale = async (req: CustomRequestI, res: Response) => {
       });
     }
 
-    const status = "completed" as const;
+    const status: "completed" | "pending_payment" = paymentLinkMode
+      ? "pending_payment"
+      : "completed";
 
     // Solo efectivo en caja física (Otro no mueve gaveta/sesión).
     const cashAmount = appliedEfectivo;
@@ -2431,8 +2555,16 @@ export const createPosSale = async (req: CustomRequestI, res: Response) => {
       if (allSerialsFlat.length > 0 && !sourceFolio) {
         await assertSerialsAvailable(tx, allSerialsFlat);
       }
-      if (status === "completed") {
+      {
         const usedItemIds = new Set<number>();
+        const pendingSerialLines: Array<{
+          productId: number;
+          branchId: number;
+          serials: string[];
+          warrantyMonths: number | null;
+          warrantyMode: string | null;
+          productUpc: string | null;
+        }> = [];
         for (const norm of preparedItems) {
           const itemRow = created.items.find((i) => {
             const id = Number(i.idPosSaleItem);
@@ -2466,6 +2598,18 @@ export const createPosSale = async (req: CustomRequestI, res: Response) => {
             );
           }
           if (serialsToAssign.length === 0) continue;
+          if (status !== "completed") {
+            // Se asignan al confirmar el pago (completePendingPosSale).
+            pendingSerialLines.push({
+              productId: norm.productId,
+              branchId: Number(norm.branchId ?? branch),
+              serials: serialsToAssign,
+              warrantyMonths: norm.warrantyMonths ?? null,
+              warrantyMode: norm.warrantyMode ?? null,
+              productUpc: norm.productUpc ?? null,
+            });
+            continue;
+          }
           await assignSerialsOnSale(tx, {
             productId: norm.productId,
             branchId: norm.branchId ?? branch,
@@ -2478,6 +2622,16 @@ export const createPosSale = async (req: CustomRequestI, res: Response) => {
             warrantyMode: norm.warrantyMode,
             allowAlreadySold: Boolean(sourceFolio),
             productUpc: norm.productUpc,
+          });
+        }
+        if (pendingSerialLines.length > 0) {
+          await tx.pos_sale_events.create({
+            data: {
+              posSaleId: created.idPosSale,
+              userId: cashierUserId,
+              eventType: "serials_pending",
+              payload: { lines: pendingSerialLines } as Prisma.InputJsonValue,
+            },
           });
         }
       }
@@ -2506,6 +2660,11 @@ export const createPosSale = async (req: CustomRequestI, res: Response) => {
         where: { idPosSale: created.idPosSale },
         include: saleInclude,
       });
+    }, {
+      // Los cobros simultáneos se encolan en el folio (FOR UPDATE): damos margen
+      // para que el último de la fila no expire (default Prisma: 2s/5s).
+      maxWait: 10_000,
+      timeout: 30_000,
     });
 
     if (!sale) {
@@ -2515,6 +2674,17 @@ export const createPosSale = async (req: CustomRequestI, res: Response) => {
       });
     }
 
+    let paymentLinkError: string | null = null;
+    if (status === "pending_payment") {
+      try {
+        await ensureMercadoPagoLinkForSale(Number(sale.idPosSale));
+      } catch (linkError: any) {
+        // La venta queda pendiente; el cajero puede reintentar el link o cancelarla.
+        paymentLinkError =
+          linkError?.message || "No se pudo generar el link de pago";
+      }
+    }
+
     const fresh = await prisma.pos_sales.findFirst({
       where: { idPosSale: sale.idPosSale },
       include: saleInclude,
@@ -2522,7 +2692,11 @@ export const createPosSale = async (req: CustomRequestI, res: Response) => {
 
     return res.status(201).json({
       ok: true,
-      message: "Venta POS completada",
+      message:
+        status === "pending_payment"
+          ? "Venta pendiente de pago"
+          : "Venta POS completada",
+      ...(paymentLinkError ? { paymentLinkError } : {}),
       data: serializeSale(fresh!),
     });
   } catch (error: any) {
@@ -2556,6 +2730,21 @@ export const createPosSale = async (req: CustomRequestI, res: Response) => {
         // caer al error genérico
       }
     }
+    if (error?.code === "P2002") {
+      const target = JSON.stringify(error?.meta?.target ?? "");
+      return res.status(409).json({
+        ok: false,
+        message: /serial/i.test(target)
+          ? "Uno de los números de serie acaba de ser vendido en otro cobro. Revisa las series y vuelve a intentar."
+          : "Otro cobro se registró al mismo tiempo. Vuelve a intentar; no se duplicó ninguna venta.",
+      });
+    }
+    if (error?.code === "P2028" || error?.code === "P2034") {
+      return res.status(503).json({
+        ok: false,
+        message: "Hay varios cobros en proceso. Espera unos segundos y vuelve a intentar; tu venta no se duplicará.",
+      });
+    }
     return res.status(400).json({
       ok: false,
       message: error?.message || "No se pudo completar la venta",
@@ -2563,7 +2752,7 @@ export const createPosSale = async (req: CustomRequestI, res: Response) => {
   }
 };
 
-export const listPosSales = async (req: Request, res: Response) => {
+export const listPosSales = async (req: CustomRequestI, res: Response) => {
   try {
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
@@ -2586,6 +2775,13 @@ export const listPosSales = async (req: Request, res: Response) => {
     ).trim();
 
     const where: Prisma.pos_salesWhereInput = {};
+    // cashier: solo sus cobros. admin/support: pueden filtrar por cajero.
+    const scope = posOwnScopeUserId(req);
+    const cashierFilter = Number(req.query.cashierUserId);
+    if (scope != null) where.cashierUserId = scope;
+    else if (Number.isSafeInteger(cashierFilter) && cashierFilter > 0) {
+      where.cashierUserId = cashierFilter;
+    }
     if (branchId && Number.isSafeInteger(branchId)) where.branchId = branchId;
     if (status && ["completed", "cancelled", "pending_payment"].includes(status)) {
       where.status = status as any;
@@ -2667,14 +2863,15 @@ export const listPosSales = async (req: Request, res: Response) => {
   }
 };
 
-export const getPosSaleById = async (req: Request, res: Response) => {
+export const getPosSaleById = async (req: CustomRequestI, res: Response) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id <= 0) {
       return res.status(400).json({ ok: false, message: "ID inválido" });
     }
+    const scope = posOwnScopeUserId(req);
     const sale = await prisma.pos_sales.findFirst({
-      where: { idPosSale: id },
+      where: { idPosSale: id, ...(scope != null ? { cashierUserId: scope } : {}) },
       include: saleInclude,
     });
     if (!sale) {
@@ -2835,6 +3032,11 @@ export const cancelPosSale = async (req: CustomRequestI, res: Response) => {
       });
     });
 
+    // Venta con link de pago: se invalida para que el cliente ya no pueda pagarla.
+    if (updated?.linkReferencia) {
+      await cancelPaymentLinkOnPasarela(String(updated.linkReferencia));
+    }
+
     return res.json({
       ok: true,
       message: "Venta cancelada. El inventario fue restaurado si aplica.",
@@ -2848,14 +3050,15 @@ export const cancelPosSale = async (req: CustomRequestI, res: Response) => {
   }
 };
 
-export const getPosSaleTicket = async (req: Request, res: Response) => {
+export const getPosSaleTicket = async (req: CustomRequestI, res: Response) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id <= 0) {
       return res.status(400).json({ ok: false, message: "ID inválido" });
     }
+    const scope = posOwnScopeUserId(req);
     const sale = await prisma.pos_sales.findFirst({
-      where: { idPosSale: id },
+      where: { idPosSale: id, ...(scope != null ? { cashierUserId: scope } : {}) },
       include: saleInclude,
     });
     if (!sale) {
@@ -2877,14 +3080,15 @@ export const getPosSaleTicket = async (req: Request, res: Response) => {
 };
 
 /** Hoja de garantía printable (estilo Dicotech). */
-export const getPosSaleWarrantySheet = async (req: Request, res: Response) => {
+export const getPosSaleWarrantySheet = async (req: CustomRequestI, res: Response) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id <= 0) {
       return res.status(400).json({ ok: false, message: "ID inválido" });
     }
+    const scope = posOwnScopeUserId(req);
     const sale = await prisma.pos_sales.findFirst({
-      where: { idPosSale: id },
+      where: { idPosSale: id, ...(scope != null ? { cashierUserId: scope } : {}) },
       include: saleInclude,
     });
     if (!sale) {
@@ -3099,10 +3303,38 @@ function escapeHtml(value: unknown): string {
 
 // --- Caja (Fase 2) ---
 
-export const getPosCashStatus = async (req: Request, res: Response) => {
+/**
+ * El cajero solo necesita saber SI la caja está abierta: nunca recibe efectivo esperado,
+ * fondo, resúmenes de cobros ni movimientos (eso es información de la pestaña Caja).
+ */
+function redactCashSessionForCashier(session: any) {
+  if (!session) return null;
+  return {
+    idCashSession: session.idCashSession,
+    branchId: session.branchId,
+    branchName: session.branchName,
+    branchCity: session.branchCity,
+    status: session.status,
+    openedAt: session.openedAt,
+    ...(session.alreadyOpen != null ? { alreadyOpen: session.alreadyOpen } : {}),
+  };
+}
+
+export const getPosCashStatus = async (req: CustomRequestI, res: Response) => {
   try {
     const branchId = Number(req.query.branchId);
     const data = await getCashStatus(branchId);
+    if (req.posRole === "cashier") {
+      return res.json({
+        ok: true,
+        data: {
+          open: data.open,
+          session: redactCashSessionForCashier(data.session),
+          expectedCash: null,
+          paymentSummary: null,
+        },
+      });
+    }
     return res.json({ ok: true, data });
   } catch (error: any) {
     return res.status(400).json({
@@ -3130,7 +3362,7 @@ export const openPosCash = async (req: CustomRequestI, res: Response) => {
       message: alreadyOpen
         ? "La caja ya estaba abierta en esta bodega"
         : "Caja abierta",
-      data,
+      data: req.posRole === "cashier" ? redactCashSessionForCashier(data) : data,
     });
   } catch (error: any) {
     return res.status(400).json({
@@ -3182,7 +3414,16 @@ export const closePosCash = async (req: CustomRequestI, res: Response) => {
       closingCounted,
       notes,
       differenceReason,
+      hideAmounts: req.posRole === "cashier",
     });
+    if (req.posRole === "cashier") {
+      // El cajero cierra a ciegas: no se le devuelven montos esperados ni diferencia.
+      return res.json({
+        ok: true,
+        message: "Caja cerrada",
+        data: { idCashSession: (data as any).idCashSession, status: (data as any).status },
+      });
+    }
     const diff = Number(data.difference || 0);
     const hasDiff = Math.abs(diff) > 0.009;
     return res.json({
@@ -3200,12 +3441,17 @@ export const closePosCash = async (req: CustomRequestI, res: Response) => {
   }
 };
 
-export const listPosCashSessions = async (req: Request, res: Response) => {
+export const listPosCashSessions = async (req: CustomRequestI, res: Response) => {
   try {
     const branchId = req.query.branchId ? Number(req.query.branchId) : null;
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 15));
-    const result = await listCashSessions({ branchId, page, limit });
+    const result = await listCashSessions({
+      branchId,
+      page,
+      limit,
+      onlyUserId: posOwnScopeUserId(req),
+    });
     return res.json({ ok: true, ...result });
   } catch (error: any) {
     return res.status(500).json({
@@ -3215,13 +3461,13 @@ export const listPosCashSessions = async (req: Request, res: Response) => {
   }
 };
 
-export const getPosCashSessionById = async (req: Request, res: Response) => {
+export const getPosCashSessionById = async (req: CustomRequestI, res: Response) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id <= 0) {
       return res.status(400).json({ ok: false, message: "ID inválido" });
     }
-    const data = await getCashSessionById(id);
+    const data = await getCashSessionById(id, posOwnScopeUserId(req));
     if (!data) {
       return res.status(404).json({ ok: false, message: "Sesión no encontrada" });
     }
@@ -3235,7 +3481,7 @@ export const getPosCashSessionById = async (req: Request, res: Response) => {
 };
 
 export const listPosCashSessionMovements = async (
-  req: Request,
+  req: CustomRequestI,
   res: Response,
 ) => {
   try {
@@ -3249,6 +3495,7 @@ export const listPosCashSessionMovements = async (
       sessionId: id,
       page,
       limit,
+      onlyUserId: posOwnScopeUserId(req),
     });
     if (!result) {
       return res.status(404).json({ ok: false, message: "Sesión no encontrada" });
@@ -3491,6 +3738,313 @@ export const updatePosProductSerialConfig = async (
     return res.status(400).json({
       ok: false,
       message: error?.message || "No se pudo actualizar el producto",
+    });
+  }
+};
+
+/**
+ * Revisión previa a regenerar un link vencido: ¿siguen vigentes productos, existencias y precios?
+ * No modifica nada; el admin decide con este reporte.
+ */
+export const checkPosPaymentLinkRegeneration = async (
+  req: CustomRequestI,
+  res: Response,
+) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      return res.status(400).json({ ok: false, message: "ID inválido" });
+    }
+    const scope = posOwnScopeUserId(req);
+    const sale = await prisma.pos_sales.findFirst({
+      where: { idPosSale: id, ...(scope != null ? { cashierUserId: scope } : {}) },
+      select: { status: true },
+    });
+    if (!sale) {
+      return res.status(404).json({ ok: false, message: "Venta no encontrada" });
+    }
+    if (sale.status !== "pending_payment") {
+      return res.status(409).json({
+        ok: false,
+        message: "Solo ventas pendientes de pago pueden tener link de pago",
+      });
+    }
+    const report = await revalidateSaleForNewLink(id);
+    return res.status(200).json({ ok: true, data: report });
+  } catch (error: any) {
+    return res.status(400).json({
+      ok: false,
+      message: error?.message || "No se pudo revisar la venta",
+    });
+  }
+};
+
+/** (Re)genera el link de pago (Mercado Pago u OpenPay) de una venta pendiente. */
+export const regeneratePosPaymentLink = async (
+  req: CustomRequestI,
+  res: Response,
+) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      return res.status(400).json({ ok: false, message: "ID inválido" });
+    }
+    const scope = posOwnScopeUserId(req);
+    if (scope != null) {
+      const own = await prisma.pos_sales.findFirst({
+        where: { idPosSale: id, cashierUserId: scope },
+        select: { idPosSale: true },
+      });
+      if (!own) {
+        return res.status(404).json({ ok: false, message: "Venta no encontrada" });
+      }
+    }
+    await ensureMercadoPagoLinkForSale(id, {
+      force: req.body?.force === true,
+      priceMode:
+        req.body?.priceMode === "current" || req.body?.priceMode === "keep"
+          ? req.body.priceMode
+          : undefined,
+      userId: Number(req.idUser),
+      provider:
+        req.body?.provider === "openpay" || req.body?.provider === "mercadopago"
+          ? req.body.provider
+          : undefined,
+      adjustments: Array.isArray(req.body?.adjustments)
+        ? req.body.adjustments
+            .map((a: any) => ({
+              idPosSaleItem: Number(a?.idPosSaleItem),
+              action: a?.action,
+            }))
+            .filter(
+              (a: any) =>
+                Number.isSafeInteger(a.idPosSaleItem) &&
+                a.idPosSaleItem > 0 &&
+                (a.action === "adjust" || a.action === "remove"),
+            )
+            .slice(0, 100)
+        : undefined,
+    });
+    const sale = await prisma.pos_sales.findFirst({
+      where: { idPosSale: id },
+      include: saleInclude,
+    });
+    return res.status(200).json({ ok: true, data: serializeSale(sale!) });
+  } catch (error: any) {
+    if (error instanceof LinkRevalidationError) {
+      return res.status(409).json({
+        ok: false,
+        code: error.code,
+        message: error.message,
+        report: error.report,
+      });
+    }
+    return res.status(400).json({
+      ok: false,
+      message: error?.message || "No se pudo generar el link de pago",
+    });
+  }
+};
+
+/**
+ * Callback interno de la pasarela: pago aprobado en Mercado Pago.
+ * Autenticado con X-POS-Internal-Secret (no usa sesión de usuario).
+ */
+export const completePosSaleByPaymentLink = async (
+  req: Request,
+  res: Response,
+) => {
+  const secret = process.env.POS_INTERNAL_SECRET?.trim();
+  const provided = String(req.headers["x-pos-internal-secret"] || "").trim();
+  if (
+    !secret ||
+    provided.length !== secret.length ||
+    !crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(secret))
+  ) {
+    return res.status(403).json({ ok: false, message: "No autorizado" });
+  }
+
+  const idLinkPago = Number(req.body?.idLinkPago);
+  const linkReferencia = String(req.body?.linkReferencia || "").trim();
+  if (!Number.isFinite(idLinkPago) && !linkReferencia) {
+    return res
+      .status(400)
+      .json({ ok: false, message: "Falta idLinkPago o linkReferencia" });
+  }
+
+  try {
+    const payingProvider: "mercadopago" | "openpay" =
+      req.body?.provider === "mercadopago" ? "mercadopago" : "openpay";
+    let exists = await prisma.pos_sales.findFirst({
+      where: Number.isFinite(idLinkPago)
+        ? { idLinkPago }
+        : { linkReferencia },
+      select: { idPosSale: true, status: true, linkReferencia: true },
+    });
+    // El id del link y la referencia deben ser del mismo link: un id coincidente de otro
+    // entorno o un aviso falso no puede completar una venta ajena.
+    if (
+      exists &&
+      linkReferencia &&
+      exists.linkReferencia &&
+      String(exists.linkReferencia) !== linkReferencia
+    ) {
+      exists = null;
+    }
+    // Link que ya fue reemplazado por uno nuevo (cambio de proveedor / regeneración).
+    let viaOldLink = false;
+    if (!exists) {
+      const conditions: any[] = [];
+      if (linkReferencia) {
+        conditions.push({
+          payload: { path: "$.previousLinkReferencia", equals: linkReferencia },
+        });
+      }
+      if (Number.isFinite(idLinkPago)) {
+        conditions.push({
+          payload: { path: "$.previousIdLinkPago", equals: idLinkPago },
+        });
+      }
+      const old = conditions.length
+        ? await prisma.pos_sale_events.findFirst({
+            where: { eventType: "payment_link_regenerated", OR: conditions },
+            select: { posSaleId: true },
+          })
+        : null;
+      const oldSale = old
+        ? await prisma.pos_sales.findFirst({
+            where: { idPosSale: old.posSaleId },
+            select: { idPosSale: true, status: true, linkReferencia: true },
+          })
+        : null;
+      if (!oldSale) {
+        return res
+          .status(404)
+          .json({ ok: false, message: "No hay venta POS con ese link" });
+      }
+      exists = oldSale;
+      viaOldLink = true;
+      // La venta ya se pagó por otro link: este cobro es un duplicado y se reembolsa.
+      if (oldSale.status === "completed") {
+        return res.status(409).json({
+          ok: false,
+          code: "SALE_ALREADY_PAID",
+          message: "La venta ya fue pagada con otro link",
+        });
+      }
+      // Pagó el link anterior y la venta sigue pendiente: queda registrado el proveedor real.
+      if (oldSale.status === "pending_payment") {
+        await prisma.pos_payments.updateMany({
+          where: {
+            posSaleId: oldSale.idPosSale,
+            method: { in: ["mercadopago_link", "openpay_link"] },
+          },
+          data: {
+            method:
+              payingProvider === "openpay" ? "openpay_link" : "mercadopago_link",
+          },
+        });
+      }
+    }
+
+    // Defensa en profundidad: solo se confirma si el link realmente figura pagado en la pasarela.
+    const verifyRef = viaOldLink
+      ? linkReferencia
+      : linkReferencia || String(exists.linkReferencia || "");
+    // El proveedor del aviso debe ser el del link (MPL- = Mercado Pago; el resto, OpenPay).
+    const linkProvider: "mercadopago" | "openpay" = /^MPL-/.test(verifyRef)
+      ? "mercadopago"
+      : "openpay";
+    if (verifyRef && linkProvider !== payingProvider) {
+      console.warn("[pos] completeByLink rechazado: proveedor no coincide", verifyRef);
+      return res.status(409).json({
+        ok: false,
+        code: "PROVIDER_MISMATCH",
+        message: "El proveedor del pago no coincide con el del link",
+      });
+    }
+    const paidRow = verifyRef
+      ? await prisma.link_pagos.findFirst({
+          where: { referencia: verifyRef },
+          select: { status: true },
+        })
+      : null;
+    if (!paidRow || paidRow.status !== "paid") {
+      console.warn("[pos] completeByLink rechazado: el link no figura pagado", verifyRef);
+      return res.status(409).json({
+        ok: false,
+        code: "LINK_NOT_PAID",
+        message: "El link no figura como pagado en la pasarela",
+      });
+    }
+
+    const result = await completePendingPosSale({
+      idPosSale: viaOldLink ? Number(exists.idPosSale) : null,
+      idLinkPago:
+        !viaOldLink && Number.isFinite(idLinkPago) ? idLinkPago : null,
+      linkReferencia: !viaOldLink ? linkReferencia || null : null,
+      paymentDetail: req.body?.paymentDetail
+        ? String(req.body.paymentDetail)
+        : null,
+      source:
+        req.body?.provider === "mercadopago"
+          ? "mercadopago_webhook"
+          : "openpay_webhook",
+      note: req.body?.paymentId
+        ? `Mercado Pago pago ${String(req.body.paymentId).slice(0, 40)}`
+        : req.body?.provider === "mercadopago"
+          ? "Mercado Pago"
+          : "OpenPay",
+    });
+    const payingRef = viaOldLink
+      ? linkReferencia
+      : linkReferencia || String(exists.linkReferencia || "");
+    const saleId = Number(result.sale?.idPosSale ?? exists.idPosSale);
+    const confirmedBefore = await prisma.pos_sale_events.findFirst({
+      where: { posSaleId: saleId, eventType: "link_payment_confirmed" },
+      select: { payload: true },
+    });
+    if (result.alreadyCompleted) {
+      // La venta ya se cobró: si fue con otro link, este es un cobro duplicado (se reembolsa).
+      const paidRef = String(
+        (confirmedBefore?.payload as { linkReferencia?: string } | null)
+          ?.linkReferencia || "",
+      );
+      if (paidRef && payingRef && paidRef !== payingRef) {
+        return res.status(409).json({
+          ok: false,
+          code: "SALE_ALREADY_PAID",
+          message: "La venta ya fue pagada con otro link",
+        });
+      }
+    } else {
+      if (!confirmedBefore && payingRef) {
+        await prisma.pos_sale_events.create({
+          data: {
+            posSaleId: saleId,
+            userId: result.sale?.cashierUserId ?? null,
+            eventType: "link_payment_confirmed",
+            payload: { linkReferencia: payingRef, provider: payingProvider },
+          },
+        });
+      }
+      // Pagó el link anterior: el link nuevo ya no debe cobrarse.
+      if (viaOldLink && exists.linkReferencia) {
+        await cancelPaymentLinkOnPasarela(String(exists.linkReferencia), true);
+      }
+    }
+    return res.status(200).json({
+      ok: true,
+      alreadyCompleted: result.alreadyCompleted,
+      data: { folio: result.sale?.folio },
+    });
+  } catch (error: any) {
+    // Venta cancelada: la pasarela reembolsa el cobro (code SALE_CANCELLED).
+    const cancelled = /cancelada/i.test(String(error?.message || ""));
+    return res.status(409).json({
+      ok: false,
+      ...(cancelled ? { code: "SALE_CANCELLED" } : {}),
+      message: error?.message || "No se pudo confirmar",
     });
   }
 };
