@@ -1,4 +1,6 @@
-import { Request, Response } from "express";
+import { Response } from "express";
+import CustomRequestI from "../../interfaces/customrequest.interface";
+import { posOwnScopeUserId } from "../../utils/posScope.util";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../db/prismaClient";
 import { syncPaymentLinkOnPasarela } from "../../services/pos/posPaymentLink.service";
@@ -141,7 +143,13 @@ function serializeLinkRow(
 
 /** Historial de links de pago generados desde el POS (paginado en servidor). */
 /** Revisión de consistencia ventas POS ↔ links de la pasarela (solo lectura). */
-export const checkPosLinkConsistency = async (req: Request, res: Response) => {
+export const checkPosLinkConsistency = async (req: CustomRequestI, res: Response) => {
+  if (posOwnScopeUserId(req) != null) {
+    return res.status(403).json({
+      ok: false,
+      message: "No tienes permisos para esta revisión.",
+    });
+  }
   try {
     const report = await runPosLinkConsistencyCheck(Number(req.query.days) || 30);
     return res.status(200).json({ ok: true, data: report });
@@ -153,7 +161,7 @@ export const checkPosLinkConsistency = async (req: Request, res: Response) => {
   }
 };
 
-export const listPosPaymentLinks = async (req: Request, res: Response) => {
+export const listPosPaymentLinks = async (req: CustomRequestI, res: Response) => {
   try {
     const now = new Date();
     const page = Math.max(1, Number(req.query.page) || 1);
@@ -177,6 +185,8 @@ export const listPosPaymentLinks = async (req: Request, res: Response) => {
     const common: Prisma.pos_salesWhereInput[] = [
       { payments: { some: { method: { in: methods as any } } } },
     ];
+    const scope = posOwnScopeUserId(req);
+    if (scope != null) common.push({ cashierUserId: scope });
     if (q) {
       common.push({
         OR: [
@@ -313,14 +323,19 @@ export const listPosPaymentLinks = async (req: Request, res: Response) => {
  * Consulta al proveedor el estado real del link y devuelve la fila actualizada.
  * Si ya se pagó, la pasarela confirma la venta POS en este mismo flujo.
  */
-export const refreshPosPaymentLink = async (req: Request, res: Response) => {
+export const refreshPosPaymentLink = async (req: CustomRequestI, res: Response) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id <= 0) {
       return res.status(400).json({ ok: false, message: "ID inválido" });
     }
     const before = await prisma.pos_sales.findFirst({
-      where: { idPosSale: id },
+      where: {
+        idPosSale: id,
+        ...(posOwnScopeUserId(req) != null
+          ? { cashierUserId: posOwnScopeUserId(req)! }
+          : {}),
+      },
       select: { linkReferencia: true, status: true },
     });
     if (!before) {
@@ -362,7 +377,7 @@ export const refreshPosPaymentLink = async (req: Request, res: Response) => {
  * Sincroniza con el proveedor los links pendientes (los indicados en `ids` o, sin ids,
  * los pendientes de las últimas 48 h). Máx. 50 por llamada, 5 consultas en paralelo.
  */
-export const syncPosPaymentLinks = async (req: Request, res: Response) => {
+export const syncPosPaymentLinks = async (req: CustomRequestI, res: Response) => {
   try {
     const rawIds: unknown[] = Array.isArray(req.body?.ids) ? req.body.ids : [];
     const ids = rawIds
@@ -375,6 +390,9 @@ export const syncPosPaymentLinks = async (req: Request, res: Response) => {
       where: {
         status: "pending_payment",
         linkReferencia: { not: null },
+        ...(posOwnScopeUserId(req) != null
+          ? { cashierUserId: posOwnScopeUserId(req)! }
+          : {}),
         ...(ids.length
           ? { idPosSale: { in: ids } }
           : { createdAt: { gte: new Date(Date.now() - 48 * 3600 * 1000) } }),

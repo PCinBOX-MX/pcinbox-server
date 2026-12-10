@@ -19,12 +19,146 @@ import {
   resendRegisterVerificationCode,
 } from "../../services/registerEmailVerification.service";
 import { resolveClientIp } from "../../utils/http-rate-limiter.util";
+import {
+  isTrustedDevice,
+  issueTrustedDevice,
+} from "../../services/staffTrustedDevice.service";
+import {
+  resendStaffLoginChallenge,
+  startStaffLoginChallenge,
+  staffLoginRequiresCode,
+  verifyStaffLoginChallenge,
+} from "../../services/staffLoginVerification.service";
 
 const fechaLocal = DateTime.now().setZone("America/Mexico_City");
 
+type LoginUser = {
+  idUser: bigint;
+  email: string;
+  role: string;
+  name: string;
+  lastname: string | null;
+};
+
+/** Respuesta de sesión iniciada (token a 3 días + datos básicos). */
+async function buildLoginSuccess(user: LoginUser) {
+  const token = signPayload(
+    {
+      email: user.email,
+      idUser: user.idUser.toString(),
+      rol: user.role,
+    },
+    "3d",
+  );
+  const totalFavorites = await prisma.favorites.count({
+    where: { userId: Number(user.idUser), active: 1 },
+  });
+  return {
+    ok: true,
+    message: "Logueado!!",
+    data: {
+      token,
+      email: user.email,
+      name: user.name,
+      lastname: user.lastname,
+      idUser: user.idUser.toString(),
+      role: user.role,
+      totalFavorites,
+    },
+  };
+}
+
+/** Paso 2 del login de admin/cajero: valida el código y entrega el token. */
+export const LoginVerifyCode = async (req: Request, res: Response) => {
+  try {
+    const { challengeId, code, trustDevice } = req.body || {};
+    const result = await verifyStaffLoginChallenge(challengeId, code);
+    if (!result.ok) {
+      if ("retryAfterSeconds" in result) {
+        res.setHeader("Retry-After", String(result.retryAfterSeconds));
+      }
+      return res.status(result.status).json({ ok: false, message: result.message });
+    }
+    const user = await prisma.users.findFirst({
+      where: { idUser: result.idUser, active: 1 },
+      select: {
+        idUser: true,
+        email: true,
+        role: true,
+        name: true,
+        lastname: true,
+      },
+    });
+    if (!user || !staffLoginRequiresCode(user.role)) {
+      return res.status(403).json({
+        ok: false,
+        message: "La cuenta ya no está disponible. Inicia sesión de nuevo.",
+      });
+    }
+    const success = await buildLoginSuccess(user);
+    // "Recordar este navegador": el servidor emite la llave del dispositivo habitual.
+    if (trustDevice === true) {
+      try {
+        const trust = await issueTrustedDevice(user.idUser, {
+          userAgent: String(req.headers["user-agent"] || ""),
+          clientIp: resolveClientIp(req),
+        });
+        (success.data as Record<string, unknown>).trustToken = trust.token;
+        (success.data as Record<string, unknown>).trustDays = trust.days;
+      } catch (error: any) {
+        writeErrorLogs(`issueTrustedDevice: ${error?.message || error}`);
+      }
+    }
+    return res.status(200).json(success);
+  } catch (error: any) {
+    writeErrorLogs(`LoginVerifyCode: ${error?.message || error}`);
+    return res.status(500).json({ ok: false, message: "Error interno del servidor" });
+  }
+};
+
+/**
+ * Valida la sesión contra el servidor y devuelve el rol real de la cuenta.
+ * El panel la usa antes de pintar cualquier página protegida (un token inventado
+ * en el navegador no pasa).
+ */
+export const SessionInfo = async (req: CustomRequestI, res: Response) => {
+  try {
+    const userId = Number(req.idUser);
+    if (!Number.isSafeInteger(userId) || userId <= 0) {
+      return res.status(401).json({ ok: false, message: "Sesión inválida" });
+    }
+    const user = await prisma.users.findFirst({
+      where: { idUser: userId, active: 1 },
+      select: { role: true },
+    });
+    if (!user) {
+      return res.status(401).json({ ok: false, message: "Sesión inválida" });
+    }
+    return res.status(200).json({ ok: true, role: user.role });
+  } catch {
+    return res.status(500).json({ ok: false, message: "Error interno del servidor" });
+  }
+};
+
+export const LoginResendCode = async (req: Request, res: Response) => {
+  try {
+    const result = await resendStaffLoginChallenge(req.body?.challengeId);
+    if (!result.ok) {
+      if (result.status === 429 && "retryAfterSeconds" in result) {
+        res.setHeader("Retry-After", String(result.retryAfterSeconds));
+      }
+      return res.status(result.status).json({ ok: false, message: result.message });
+    }
+    return res.status(200).json({ ok: true, message: result.message, data: result.data });
+  } catch (error: any) {
+    writeErrorLogs(`LoginResendCode: ${error?.message || error}`);
+    return res.status(500).json({ ok: false, message: "Error interno del servidor" });
+  }
+};
+
 export const Login = async (req: Request, res: Response) => {
   try {
-    const { email, password } = req.body;
+    const { email, password, deviceId, trustToken } = req.body;
 
     if (!email || !password) {
       return res
@@ -70,39 +204,40 @@ export const Login = async (req: Request, res: Response) => {
       });
     }
 
-    let sendToken = null;
+    // Admin y cajero: el acceso se completa con un código enviado al correo.
+    // Navegador habitual (llave emitida por el servidor y vigente): entra sin código.
+    // Un navegador nuevo, otro equipo, modo privado o datos borrados no la tienen.
+    const trusted =
+      staffLoginRequiresCode(slcUser.role) &&
+      (await isTrustedDevice(slcUser.idUser, trustToken));
 
-    //Generamos el token y dura 3 dias
-    sendToken = signPayload(
-      {
-        email,
-        idUser: slcUser.idUser.toString(),
-        rol: slcUser.role,
-      },
-      "3d",
-    );
+    if (staffLoginRequiresCode(slcUser.role) && !trusted) {
+      const challenge = await startStaffLoginChallenge(
+        {
+          idUser: slcUser.idUser,
+          email: slcUser.email,
+          name: slcUser.name,
+          lastname: slcUser.lastname,
+        },
+        { deviceId, clientIp: resolveClientIp(req) },
+      );
+      if (!challenge.ok) {
+        if ("retryAfterSeconds" in challenge) {
+          res.setHeader("Retry-After", String(challenge.retryAfterSeconds));
+        }
+        return res
+          .status(challenge.status)
+          .json({ ok: false, message: challenge.message });
+      }
+      return res.status(200).json({
+        ok: true,
+        requiresVerification: true,
+        message: `Enviamos un código de verificación a ${challenge.data.email}`,
+        data: challenge.data,
+      });
+    }
 
-    // Obtener total de favoritos
-    const totalFavorites = await prisma.favorites.count({
-      where: {
-        userId: Number(slcUser.idUser),
-        active: 1,
-      },
-    });
-
-    return res.status(200).json({
-      ok: true,
-      message: "Logueado!!",
-      data: {
-        token: sendToken,
-        email: slcUser.email,
-        name: slcUser.name,
-        lastname: slcUser.lastname,
-        idUser: slcUser.idUser.toString(),
-        role: slcUser?.role,
-        totalFavorites,
-      },
-    });
+    return res.status(200).json(await buildLoginSuccess(slcUser));
   } catch (error: any) {
     return res.status(500).json({
       ok: false,
@@ -276,6 +411,18 @@ export const LoginGoogle = async (req: Request, res: Response) => {
       return res.status(400).json({
         ok: false,
         message: `La cuenta ${slcUser.email} se desvinculó y ya no se podrá usar`,
+      });
+    }
+
+    // Esta ruta no valida un token de Google: nunca debe emitir sesión de personal.
+    if (
+      slcUser.role === "admin" ||
+      slcUser.role === "support" ||
+      slcUser.role === "cashier"
+    ) {
+      return res.status(403).json({
+        ok: false,
+        message: "Esta cuenta debe iniciar sesión con correo y contraseña.",
       });
     }
 
