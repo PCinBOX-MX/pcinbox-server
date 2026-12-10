@@ -1,4 +1,5 @@
 import "./config/loadEnv";
+import "./config/validateKeyJwt";
 import express from "express";
 import cors from "cors";
 import routesUser from "./routes/users/user.route";
