@@ -164,7 +164,9 @@ export const LoginResendCode = async (req: Request, res: Response) => {
 
 export const Login = async (req: Request, res: Response) => {
   try {
-    const { email, password, deviceId, trustToken } = req.body;
+    const { email: rawLogin, password, deviceId, trustToken } = req.body;
+    // Acepta correo o nombre de usuario (los cajeros entran con su usuario).
+    const email = String(rawLogin ?? "").trim();
 
     if (!email || !password) {
       return res
@@ -182,7 +184,7 @@ export const Login = async (req: Request, res: Response) => {
         lastname: true,
       },
       where: {
-        email: email,
+        OR: [{ email: email }, { username: email.toLowerCase() }],
         active: 1,
       },
     });
@@ -190,7 +192,7 @@ export const Login = async (req: Request, res: Response) => {
     if (!slcUser) {
       return res.status(403).json({
         ok: false,
-        message: `La cuenta con el correo ${email} no existe en el sistema o se eliminó`,
+        message: `La cuenta ${email} no existe en el sistema o se eliminó`,
       });
     }
 
