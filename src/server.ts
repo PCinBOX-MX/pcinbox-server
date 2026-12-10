@@ -1,5 +1,6 @@
 import "./config/loadEnv";
 import "./config/validateKeyJwt";
+import { filterAllowedOrigins } from "./utils/corsOrigins.util";
 import express from "express";
 import cors from "cors";
 import routesUser from "./routes/users/user.route";
@@ -53,7 +54,7 @@ server.set("view engine", "ejs");
 server.set("views", path.join(__dirname, "views"));
 server.set("trust proxy", 1);
 
-const allowedOrigins = [
+const allowedOrigins = filterAllowedOrigins([
   "http://localhost:3000",
   "https://pcinbox-client.netlify.app",
   "https://434170b7afe4.ngrok-free.app",
@@ -73,7 +74,7 @@ const allowedOrigins = [
   "https://admon.pcinbox.com.mx",
   "http://2.25.81.247:3004",
   "http://localhost:57822",
-];
+]);
 
 server.use(helmet());
 server.disable("x-powered-by");
