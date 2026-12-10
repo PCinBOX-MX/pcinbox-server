@@ -1020,18 +1020,3 @@ model staff_trusted_devices {
   @@index([idUser], map: "staff_trusted_devices_idUser_idx")
   @@map("staff_trusted_devices")
 }
-
-model admin_action_codes {
-  id         BigInt    @id @default(autoincrement())
-  idUser     BigInt
-  purpose    String    @db.VarChar(32)
-  codeHash   String    @db.VarChar(255)
-  attempts   Int       @default(0)
-  lastSentAt DateTime  @db.DateTime(0)
-  expiresAt  DateTime  @db.DateTime(0)
-  consumedAt DateTime? @db.DateTime(0)
-  createdAt  DateTime  @default(now()) @db.DateTime(0)
-
-  @@index([idUser, purpose], map: "admin_action_codes_idUser_purpose_idx")
-  @@index([createdAt], map: "admin_action_codes_createdAt_idx")
-}

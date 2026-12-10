@@ -101,6 +101,12 @@ async function checkSendQuota(scope: {
   deviceHash: string | null;
   clientIp: string | null;
 }) {
+  // Solo el admin recibe código de inicio de sesión: sin tope diario por defecto.
+  // Siguen vigentes la espera de 60 s, 3 reenvíos por código, 5 intentos y el bloqueo.
+  // Para volver a activar los topes: STAFF_CODE_QUOTA_ENABLED=true.
+  if (String(process.env.STAFF_CODE_QUOTA_ENABLED || "").toLowerCase() !== "true") {
+    return { ok: true as const };
+  }
   const [device, ip, user, global] = await Promise.all([
     scope.deviceHash ? countSends({ deviceHash: scope.deviceHash }) : Promise.resolve(0),
     scope.clientIp ? countSends({ clientIp: scope.clientIp }) : Promise.resolve(0),

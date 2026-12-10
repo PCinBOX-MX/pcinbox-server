@@ -4,7 +4,6 @@ import {
   LoginVerifyCode,
   LoginResendCode,
   SessionInfo,
-  RequestAdminActionCode,
   Register,
   ResendRegisterCode,
   ConfirmRegister,
@@ -29,7 +28,6 @@ router.post("/login", Login);
 router.post("/login/verify", LoginVerifyCode);
 router.get("/session", MiddleAuthRoute, SessionInfo);
 router.post("/login/resend-code", LoginResendCode);
-router.post("/admin-code", MiddleAuthRoute, RequestAdminActionCode);
 router.post("/loginGoogle", LoginGoogle);
 router.post("/register", Register);
 router.post("/register/resend-code", ResendRegisterCode);
