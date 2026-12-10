@@ -11,6 +11,8 @@ CREATE TABLE `staff_login_codes` (
   `lastSentAt` DATETIME(0) NOT NULL,
   `expiresAt` DATETIME(0) NOT NULL,
   `consumedAt` DATETIME(0) NULL,
+  `lockedAt` DATETIME(0) NULL,
+  `verifyingUntil` DATETIME(0) NULL,
   `createdAt` DATETIME(0) NOT NULL DEFAULT CURRENT_TIMESTAMP(0),
   PRIMARY KEY (`id`),
   UNIQUE INDEX `staff_login_codes_challengeId_key` (`challengeId`),

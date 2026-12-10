@@ -24,6 +24,49 @@ const LIMIT_PER_USER = () => envInt("STAFF_CODE_MAX_PER_USER_24H", 4);
 const LIMIT_GLOBAL = () => envInt("STAFF_CODE_MAX_GLOBAL_24H", 30);
 const QUOTA_WINDOW_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * Bloqueo por intentos fallidos: al agotar los intentos de un código, la cuenta y el
+ * dispositivo quedan bloqueados este tiempo. Vive en la base de datos: recargar el
+ * navegador, borrar datos, reiniciar el equipo o cerrar la app NO lo reinicia.
+ */
+const LOCK_MINUTES = () => envInt("STAFF_CODE_LOCK_MINUTES", 15);
+
+function lockMessage(retryAfterSeconds: number): string {
+  const mins = Math.ceil(retryAfterSeconds / 60);
+  return `Demasiados intentos fallidos. Acceso bloqueado temporalmente. Intenta de nuevo en ${mins} minuto${mins === 1 ? "" : "s"}.`;
+}
+
+/** Segundos que faltan para que termine el bloqueo vigente (0 si no hay). */
+async function activeLockSeconds(scope: {
+  idUser: bigint;
+  deviceHash: string | null;
+}): Promise<number> {
+  const lockMs = LOCK_MINUTES() * 60_000;
+  const last = await prisma.staff_login_codes.findFirst({
+    where: {
+      lockedAt: { gte: new Date(Date.now() - lockMs) },
+      OR: [
+        { idUser: scope.idUser },
+        ...(scope.deviceHash ? [{ deviceHash: scope.deviceHash }] : []),
+      ],
+    },
+    orderBy: { lockedAt: "desc" },
+    select: { lockedAt: true },
+  });
+  if (!last?.lockedAt) return 0;
+  return Math.max(0, Math.ceil((last.lockedAt.getTime() + lockMs - Date.now()) / 1000));
+}
+
+async function lockChallenge(id: bigint) {
+  const now = new Date();
+  await prisma.staff_login_codes
+    .updateMany({
+      where: { id },
+      data: { consumedAt: now, lockedAt: now },
+    })
+    .catch(() => {});
+}
+
 type SendScope = {
   idUser?: bigint;
   deviceHash?: string | null;
@@ -123,12 +166,45 @@ type ChallengeUser = {
   lastname: string | null;
 };
 
+/** Cuentas con un inicio de sesión en curso en este proceso (evita envíos duplicados en paralelo). */
+const startingUsers = new Set<string>();
+
+const IN_PROGRESS = {
+  ok: false as const,
+  status: 409,
+  message: "Ya hay una solicitud en curso. Espera un momento e inténtalo de nuevo.",
+};
+
 export async function startStaffLoginChallenge(
   user: ChallengeUser,
   client?: { deviceId?: unknown; clientIp?: string },
 ) {
   const deviceHash = hashDevice(client?.deviceId);
   const clientIp = String(client?.clientIp || "").trim().slice(0, 64) || null;
+  const startKey = user.idUser.toString();
+  if (startingUsers.has(startKey)) return IN_PROGRESS;
+  startingUsers.add(startKey);
+  try {
+    return await startStaffLoginChallengeInner(user, deviceHash, clientIp);
+  } finally {
+    startingUsers.delete(startKey);
+  }
+}
+
+async function startStaffLoginChallengeInner(
+  user: ChallengeUser,
+  deviceHash: string | null,
+  clientIp: string | null,
+) {
+  const lockLeft = await activeLockSeconds({ idUser: user.idUser, deviceHash });
+  if (lockLeft > 0) {
+    return {
+      ok: false as const,
+      status: 429,
+      message: lockMessage(lockLeft),
+      retryAfterSeconds: lockLeft,
+    };
+  }
   const quota = await checkSendQuota({ idUser: user.idUser, deviceHash, clientIp });
   if (!quota.ok) return quota;
 
@@ -190,6 +266,19 @@ export async function resendStaffLoginChallenge(challengeIdRaw: string) {
   const row = await prisma.staff_login_codes.findUnique({ where: { challengeId } });
   if (!row || row.consumedAt || row.expiresAt <= new Date()) return INVALID_CHALLENGE;
 
+  const resendLock = await activeLockSeconds({
+    idUser: row.idUser,
+    deviceHash: row.deviceHash,
+  });
+  if (resendLock > 0) {
+    return {
+      ok: false as const,
+      status: 429,
+      message: lockMessage(resendLock),
+      retryAfterSeconds: resendLock,
+    };
+  }
+
   if (row.resendCount >= STAFF_MAX_RESENDS) {
     return {
       ok: false as const,
@@ -232,7 +321,7 @@ export async function resendStaffLoginChallenge(challengeIdRaw: string) {
       lastSentAt: new Date(),
     },
   });
-  if (claimed.count === 0) return INVALID_CHALLENGE;
+  if (claimed.count === 0) return IN_PROGRESS;
 
   try {
     await sendCodeEmail(user, code);
@@ -272,52 +361,92 @@ export async function verifyStaffLoginChallenge(
   const row = await prisma.staff_login_codes.findUnique({ where: { challengeId } });
   if (!row || row.consumedAt || row.expiresAt <= new Date()) return INVALID_CHALLENGE;
 
-  // El intento se cuenta ANTES de comparar: las pruebas en paralelo no se saltan el límite.
-  const counted = await prisma.staff_login_codes.updateMany({
-    where: {
-      id: row.id,
-      consumedAt: null,
-      verifyAttempts: { lt: STAFF_MAX_VERIFY_ATTEMPTS },
-    },
-    data: { verifyAttempts: { increment: 1 } },
+  const verifyLock = await activeLockSeconds({
+    idUser: row.idUser,
+    deviceHash: row.deviceHash,
   });
-  if (counted.count === 0) {
-    await prisma.staff_login_codes
-      .updateMany({ where: { id: row.id }, data: { consumedAt: new Date() } })
-      .catch(() => {});
+  if (verifyLock > 0) {
     return {
       ok: false as const,
       status: 429,
-      message: "Demasiados intentos fallidos. Inicia sesión de nuevo.",
+      message: lockMessage(verifyLock),
+      retryAfterSeconds: verifyLock,
     };
   }
 
-  const fresh = await prisma.staff_login_codes.findUnique({ where: { id: row.id } });
-  const matches = await verifyPassword(code, (fresh ?? row).codeHash);
-  if (!matches) {
-    const used = fresh?.verifyAttempts ?? row.verifyAttempts + 1;
-    const remaining = Math.max(0, STAFF_MAX_VERIFY_ATTEMPTS - used);
-    if (remaining === 0) {
-      await prisma.staff_login_codes
-        .updateMany({ where: { id: row.id }, data: { consumedAt: new Date() } })
-        .catch(() => {});
-    }
+  // Una sola verificación a la vez por desafío (también entre instancias): las peticiones
+  // en paralelo se rechazan SIN contar como intento.
+  const leaseNow = new Date();
+  const lease = await prisma.staff_login_codes.updateMany({
+    where: {
+      id: row.id,
+      consumedAt: null,
+      OR: [{ verifyingUntil: null }, { verifyingUntil: { lt: leaseNow } }],
+    },
+    data: { verifyingUntil: new Date(leaseNow.getTime() + 15_000) },
+  });
+  if (lease.count === 0) {
     return {
       ok: false as const,
-      status: 400,
-      message:
-        remaining > 0
-          ? `Código incorrecto. Te quedan ${remaining} intento${remaining === 1 ? "" : "s"}.`
-          : "Código incorrecto. Inicia sesión de nuevo.",
+      status: 409,
+      message: "Ya hay una verificación en curso. Espera un momento.",
     };
   }
 
-  // De un solo uso: solo una petición puede consumirlo.
-  const consumed = await prisma.staff_login_codes.updateMany({
-    where: { id: row.id, consumedAt: null },
-    data: { consumedAt: new Date() },
-  });
-  if (consumed.count === 0) return INVALID_CHALLENGE;
+  try {
+    // El intento se cuenta ANTES de comparar: las pruebas en paralelo no se saltan el límite.
+    const counted = await prisma.staff_login_codes.updateMany({
+      where: {
+        id: row.id,
+        consumedAt: null,
+        verifyAttempts: { lt: STAFF_MAX_VERIFY_ATTEMPTS },
+      },
+      data: { verifyAttempts: { increment: 1 } },
+    });
+    if (counted.count === 0) {
+      await lockChallenge(row.id);
+      const secs = LOCK_MINUTES() * 60;
+      return {
+        ok: false as const,
+        status: 429,
+        message: lockMessage(secs),
+        retryAfterSeconds: secs,
+      };
+    }
 
-  return { ok: true as const, status: 200, idUser: row.idUser };
+    const fresh = await prisma.staff_login_codes.findUnique({ where: { id: row.id } });
+    const matches = await verifyPassword(code, (fresh ?? row).codeHash);
+    if (!matches) {
+      const used = fresh?.verifyAttempts ?? row.verifyAttempts + 1;
+      const remaining = Math.max(0, STAFF_MAX_VERIFY_ATTEMPTS - used);
+      if (remaining === 0) {
+        await lockChallenge(row.id);
+        const secs = LOCK_MINUTES() * 60;
+        return {
+          ok: false as const,
+          status: 429,
+          message: lockMessage(secs),
+          retryAfterSeconds: secs,
+        };
+      }
+      return {
+        ok: false as const,
+        status: 400,
+        message: `Código incorrecto. Te quedan ${remaining} intento${remaining === 1 ? "" : "s"}.`,
+      };
+    }
+
+    // De un solo uso: solo una petición puede consumirlo.
+    const consumed = await prisma.staff_login_codes.updateMany({
+      where: { id: row.id, consumedAt: null },
+      data: { consumedAt: new Date() },
+    });
+    if (consumed.count === 0) return INVALID_CHALLENGE;
+
+    return { ok: true as const, status: 200, idUser: row.idUser };
+  } finally {
+    await prisma.staff_login_codes
+      .updateMany({ where: { id: row.id }, data: { verifyingUntil: null } })
+      .catch(() => {});
+  }
 }

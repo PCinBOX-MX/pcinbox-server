@@ -994,6 +994,8 @@ model staff_login_codes {
   lastSentAt     DateTime  @db.DateTime(0)
   expiresAt      DateTime  @db.DateTime(0)
   consumedAt     DateTime? @db.DateTime(0)
+  lockedAt       DateTime? @db.DateTime(0)
+  verifyingUntil DateTime? @db.DateTime(0)
   createdAt      DateTime  @default(now()) @db.DateTime(0)
 
   @@index([idUser], map: "staff_login_codes_idUser_idx")

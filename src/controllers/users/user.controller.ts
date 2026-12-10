@@ -70,6 +70,9 @@ export const LoginVerifyCode = async (req: Request, res: Response) => {
     const { challengeId, code } = req.body || {};
     const result = await verifyStaffLoginChallenge(challengeId, code);
     if (!result.ok) {
+      if ("retryAfterSeconds" in result) {
+        res.setHeader("Retry-After", String(result.retryAfterSeconds));
+      }
       return res.status(result.status).json({ ok: false, message: result.message });
     }
     const user = await prisma.users.findFirst({
@@ -195,6 +198,9 @@ export const Login = async (req: Request, res: Response) => {
         { deviceId, clientIp: resolveClientIp(req) },
       );
       if (!challenge.ok) {
+        if ("retryAfterSeconds" in challenge) {
+          res.setHeader("Retry-After", String(challenge.retryAfterSeconds));
+        }
         return res
           .status(challenge.status)
           .json({ ok: false, message: challenge.message });
