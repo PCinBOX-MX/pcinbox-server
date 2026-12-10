@@ -6,6 +6,7 @@ import {
   verifyPassword,
   writeErrorLogs,
 } from "./../../services/index.service";
+import { requestAdminActionCode } from "../../services/adminActionCode.service";
 import { SendEmailWelcomeUser } from "../../services/sendgrid.service";
 import { DateTime } from "luxon";
 import { uploadPhotoUser, getPhotoUserAWS, deletePhotoUserAWS } from "./../../imagekit/imagekit";
@@ -140,6 +141,38 @@ export const SessionInfo = async (req: CustomRequestI, res: Response) => {
   }
 };
 
+/** Envía al correo del admin el código que autoriza dar de alta cajeros y clientes. */
+export const RequestAdminActionCode = async (req: CustomRequestI, res: Response) => {
+  try {
+    const userId = Number(req.idUser);
+    if (!Number.isSafeInteger(userId) || userId <= 0) {
+      return res.status(401).json({ ok: false, message: "Sesión inválida" });
+    }
+    const admin = await prisma.users.findFirst({
+      where: { idUser: userId, active: 1, role: "admin" },
+      select: { idUser: true, email: true, name: true, lastname: true },
+    });
+    if (!admin) {
+      return res.status(403).json({ ok: false, message: "No tienes permisos para esta acción." });
+    }
+    const result = await requestAdminActionCode(admin);
+    if (!result.ok) {
+      if ("retryAfterSeconds" in result) {
+        res.setHeader("Retry-After", String(result.retryAfterSeconds));
+      }
+      return res.status(result.status).json({ ok: false, message: result.message });
+    }
+    return res.status(200).json({
+      ok: true,
+      message: `Enviamos un código a ${result.data.email}`,
+      data: result.data,
+    });
+  } catch (error: any) {
+    writeErrorLogs(`RequestAdminActionCode: ${error?.message || error}`);
+    return res.status(500).json({ ok: false, message: "Error interno del servidor" });
+  }
+};
+
 export const LoginResendCode = async (req: Request, res: Response) => {
   try {
     const result = await resendStaffLoginChallenge(req.body?.challengeId);
@@ -158,7 +191,9 @@ export const LoginResendCode = async (req: Request, res: Response) => {
 
 export const Login = async (req: Request, res: Response) => {
   try {
-    const { email, password, deviceId, trustToken } = req.body;
+    const { email: rawLogin, password, deviceId, trustToken } = req.body;
+    // Acepta correo o nombre de usuario (los cajeros entran con su usuario).
+    const email = String(rawLogin ?? "").trim();
 
     if (!email || !password) {
       return res
@@ -176,7 +211,7 @@ export const Login = async (req: Request, res: Response) => {
         lastname: true,
       },
       where: {
-        email: email,
+        OR: [{ email: email }, { username: email.toLowerCase() }],
         active: 1,
       },
     });
@@ -184,7 +219,7 @@ export const Login = async (req: Request, res: Response) => {
     if (!slcUser) {
       return res.status(403).json({
         ok: false,
-        message: `La cuenta con el correo ${email} no existe en el sistema o se eliminó`,
+        message: `La cuenta ${email} no existe en el sistema o se eliminó`,
       });
     }
 

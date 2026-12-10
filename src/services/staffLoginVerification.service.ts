@@ -4,8 +4,11 @@ import { hasPassword, verifyPassword, writeErrorLogs } from "./index.service";
 import { dispatchTemplateEmail } from "./mail-dispatch.service";
 import { trustedDeviceDays } from "./staffTrustedDevice.service";
 
-/** Roles del panel que deben confirmar un código por correo en cada inicio de sesión. */
-const STAFF_2FA_ROLES = new Set(["admin", "cashier"]);
+/**
+ * Roles del panel que confirman un código por correo al iniciar sesión.
+ * El cajero entra solo con usuario y contraseña (puede no tener correo).
+ */
+const STAFF_2FA_ROLES = new Set(["admin"]);
 
 export const STAFF_CODE_TTL_MINUTES = 10;
 export const STAFF_MAX_RESENDS = 3;
@@ -27,7 +30,7 @@ const QUOTA_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Bloqueo por intentos fallidos: al agotar los intentos de un código, la cuenta y el
- * dispositivo quedan bloqueados este tiempo. Vive en la base de datos: recargar el
+ * dispositivo quedan bloqueados este tiempo (solo en ese dispositivo). Vive en la base de datos: recargar el
  * navegador, borrar datos, reiniciar el equipo o cerrar la app NO lo reinicia.
  */
 const LOCK_MINUTES = () => envInt("STAFF_CODE_LOCK_MINUTES", 15);
@@ -46,10 +49,10 @@ async function activeLockSeconds(scope: {
   const last = await prisma.staff_login_codes.findFirst({
     where: {
       lockedAt: { gte: new Date(Date.now() - lockMs) },
-      OR: [
-        { idUser: scope.idUser },
-        ...(scope.deviceHash ? [{ deviceHash: scope.deviceHash }] : []),
-      ],
+      // Solo ese dispositivo en esa cuenta: bloquear un equipo no afecta a los demás
+      // dispositivos de la misma cuenta (sin deviceId, solo a los que tampoco lo envían).
+      idUser: scope.idUser,
+      deviceHash: scope.deviceHash,
     },
     orderBy: { lockedAt: "desc" },
     select: { lockedAt: true },
